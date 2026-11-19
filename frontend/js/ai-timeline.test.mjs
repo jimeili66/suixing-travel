@@ -1,0 +1,125 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js';
+const context={accountId:'owner',tripId:'t1',date:'2026-11-15',version:2,loadEpoch:1};
+const stop=(id,extra={})=>({id,title:`地点${id}`,kind:'ATTRACTION',status:'PLANNED',sourceType:'AI',plannedStartAt:'2026-11-15T01:00:00Z',plannedEndAt:'2026-11-15T02:00:00Z',durationMinutes:60,minDurationMinutes:30,paidCents:0,estimatedCostCents:null,place:{name:`地点${id}`},...extra});
+const proposal=(extra={})=>({tripId:'t1',date:'2026-11-15',baseVersion:2,isProposal:true,proposalId:'proposal-a',provider:'DEEPSEEK',model:'fixture',summary:'今日建议',stops:[stop('a'),stop('b')],legs:[{fromStopId:'a',toStopId:'b',mode:'WALK',durationMinutes:null,distanceMeters:null,bufferMinutes:30}],timeline:[{stopId:'a',advice:'<img src=x>'}],weather:null,...extra});
+
+test('expired live proposals retain advice but cannot be saved as a future schedule',()=>{
+  const live=proposal({dataMode:'LIVE'});
+  assert.equal(proposalTimeExpired(live,Date.parse('2026-11-15T10:00:00+08:00')),true);
+  assert.equal(proposalTimeExpired(live,Date.parse('2026-11-14T10:00:00+08:00')),false);
+  assert.equal(proposalTimeExpired({...live,dataMode:'DEMO'}),false);
+  const html=timelineResultHTML({...live,timeExpired:true},{trip:{dataMode:'LIVE'},canSave:true});
+  assert.match(html,/data-ai-proposal-expired/);assert.match(html,/出发时间已过/);
+  assert.match(html,/data-action="ai-itinerary-save"[^>]*disabled/);assert.match(html,/今日建议/);
+});
+test('proposal uses original timeline cards, remains planned, and exposes no actual-progress controls',()=>{
+  const html=timelineResultHTML(proposal({stops:[stop('a',{status:'IN_PROGRESS',actualStartAt:'2026-11-15T01:00:00Z'}),stop('b')]}),{trip:{dataMode:'LIVE'},canSave:true});
+  assert.match(html,/class="row/);assert.match(html,/class="transit"/);assert.match(html,/尚未保存/);assert.match(html,/保存到今日行程/);assert.match(html,/计划中/);assert.match(html,/暂按 30 分钟预留/);assert.match(html,/未查到交通时长/);assert.doesNotMatch(html,/票价|已记支付|私人票据|¥/);assert.match(html,/&lt;img/);
+  assert.doesNotMatch(html,/data-action="(?:start|complete|edit-stop|ticket)"/);assert.doesNotMatch(html,/class="row now"/);assert.doesNotMatch(html,/已完成/);
+});
+test('existing-day advice retains actual green progress and locked orange cards without a save button',()=>{
+  const html=timelineResultHTML(proposal({isProposal:false,proposalId:null,stops:[stop('a',{status:'IN_PROGRESS',sourceType:'USER'}),stop('b',{timeLocked:true,sourceType:'USER'})]}),{trip:{dataMode:'LIVE'},canSave:true});
+  assert.match(html,/row now/);assert.match(html,/row lock/);assert.doesNotMatch(html,/保存到今日行程/);assert.match(html,/今日建议/);
+});
+test('proposal advice already included in server notes is displayed once',()=>{
+  const html=timelineResultHTML(proposal({stops:[stop('a',{notes:'只展示一次的参观建议（AI建议，资料待核实）'})],legs:[],timeline:[{stopId:'a',advice:'只展示一次的参观建议'}]}),{trip:{dataMode:'LIVE'}});
+  assert.equal((html.match(/只展示一次的参观建议/g) || []).length,1);
+});
+test('timeline generation is explicit, cached independently, and saving is a separate versioned mutation',async()=>{
+  const calls=[],updates=[];let saved=0;
+  const controller=createAITimeline({getContext:()=>context,request:async(path,options)=>{calls.push({path,options});return path.endsWith('/apply')?{trip:{version:3}}:proposal();},onChange:update=>updates.push(update),onSaved:()=>{saved++;}});
+  assert.equal(calls.length,0);await controller.run();await controller.run();assert.equal(calls.length,1);assert.equal(calls[0].path,'/trips/t1/days/2026-11-15/ai-itinerary');assert.deepEqual(calls[0].options.body,{expectedVersion:2});
+  await controller.save();assert.equal(calls[1].path,'/trips/t1/days/2026-11-15/ai-itinerary/proposal-a/apply');assert.deepEqual(calls[1].options.body,{expectedVersion:2});assert.equal(saved,1);assert.equal(updates.find(update=>update.status==='READY').result.isProposal,true);assert.match(itineraryToText(proposal()),/尚未保存/);
+});
+test('account/date/version/load changes and cancellation reject late plan responses',async()=>{
+  for(const changed of [{accountId:'other'},{date:'2026-11-16'},{version:3},{loadEpoch:2}]){
+    let current={...context},finish,published=0;
+    const controller=createAITimeline({getContext:()=>current,request:()=>new Promise(resolve=>{finish=resolve;}),onChange:update=>{if(update.status==='READY')published++;}});
+    const pending=controller.run();current={...current,...changed};finish(proposal());await pending;assert.equal(published,0);
+  }
+  let finish,signal,published=0;
+  const controller=createAITimeline({getContext:()=>context,request:(_,options)=>{signal=options.signal;return new Promise(resolve=>{finish=resolve;});},onChange:update=>{if(update.status==='READY')published++;}});
+  const pending=controller.run();controller.invalidate();assert.equal(signal.aborted,true);finish(proposal());await pending;assert.equal(published,0);
+});
+test('a cached visible proposal cannot leak into another account or be saved after a load epoch change',async()=>{
+  let current={...context},calls=0,finish;const updates=[];
+  const controller=createAITimeline({getContext:()=>current,request:async()=>{calls++;if(calls===1)return proposal();return new Promise(resolve=>{finish=resolve;});},onChange:update=>updates.push(update)});
+  await controller.run();current={...current,loadEpoch:2};assert.equal(controller.getResult(),null);assert.equal(await controller.save(),false);assert.equal(calls,1);
+  current={...context,accountId:'other'};const pending=controller.run();assert.equal(updates.at(-1).result,null);finish(proposal());await pending;assert.equal(calls,2);
+});
+test('a failed save offers a save retry rather than a paid regeneration',()=>{
+  const html=timelineStatusHTML({status:'ERROR',operation:'SAVE',message:'保存失败'});
+  assert.match(html,/data-action="ai-itinerary-save"/);assert.match(html,/重试保存/);assert.doesNotMatch(html,/ai-itinerary-regenerate/);
+});
+test('weather invalidation during a deferred itinerary request strips late weather while retaining and caching nodes',async()=>{
+  let finish,calls=0;const weatherUpdates=[],updates=[];
+  const oldWeather={sourceType:'WEB_SEARCH',status:'AVAILABLE',temperatureC:24};
+  const controller=createAITimeline({getContext:()=>context,request:()=>{calls++;return new Promise(resolve=>{finish=resolve;});},onWeather:weather=>weatherUpdates.push(weather),onChange:update=>updates.push(update)});
+  const pending=controller.run();controller.clearWeather();finish(proposal({weather:oldWeather,weatherAdvice:'旧的天气建议'}));await pending;
+  assert.equal(weatherUpdates.length,0);assert.equal(controller.getResult().weather,null);assert.equal(controller.getResult().weatherAdvice,'');assert.equal(controller.getResult().stops.length,2);assert.equal(controller.getResult().proposalId,'proposal-a');
+  await controller.run();assert.equal(calls,1);assert.equal(updates.at(-1).result.weather,null);assert.equal(updates.at(-1).result.weatherAdvice,'');
+  const retry=controller.run({force:true});finish(proposal({weather:oldWeather,weatherAdvice:'新查询建议'}));await retry;assert.equal(controller.getResult().weather.temperatureC,24);
+});
+
+test('a fresh controller restores a persisted proposal using GET only and can save its original proposal ID',async()=>{
+  const calls=[],updates=[],weatherUpdates=[];let saved=false;
+  const controller=createAITimeline({getContext:()=>context,request:async(path,options)=>{calls.push({path,options});return options.method==='POST'?{trip:{version:3}}:{status:'AVAILABLE',result:proposal({cached:true,weatherInvalidated:true,weather:null,weatherAdvice:''})};},onChange:update=>updates.push(update),onWeather:value=>weatherUpdates.push(value),onSaved:()=>{saved=true;}});
+  assert.equal(await controller.restore(),true);assert.equal(calls.length,1);assert.equal(calls[0].options.method,'GET');assert.match(calls[0].path,/ai-itinerary\?expectedVersion=2$/);assert.equal(calls[0].options.body,undefined);
+  assert.equal(controller.getResult().proposalId,'proposal-a');assert.equal(updates.at(-1).cached,true);assert.equal(weatherUpdates.length,0);
+  assert.match(timelineResultHTML(controller.getResult()),/已保存的攻略/);
+  await controller.save();assert.equal(saved,true);assert.match(calls[1].path,/proposal-a\/apply$/);
+});
+
+test('an empty saved day or restore failure never triggers generation or changes current weather',async()=>{
+  for(const fail of [false,true]){
+    const calls=[],weatherUpdates=[],updates=[];
+    const controller=createAITimeline({getContext:()=>context,request:async(path,options)=>{calls.push({path,options});if(fail)throw new Error('offline');return {status:'NOT_GENERATED',result:null};},onChange:update=>updates.push(update),onWeather:value=>weatherUpdates.push(value)});
+    assert.equal(await controller.restore(),false);assert.equal(calls.length,1);assert.equal(calls[0].options.method,'GET');assert.equal(controller.getResult(),null);assert.equal(weatherUpdates.length,0);assert.equal(updates.at(-1)?.status==='ERROR',false);
+  }
+});
+
+test('restore rejects changed account, trip, date, version, load epoch and cancelled responses',async()=>{
+  for(const changed of [{accountId:'other'},{tripId:'other'},{date:'2026-11-16'},{version:3},{loadEpoch:2},null]){
+    let current={...context},finish,signal;const updates=[];
+    const controller=createAITimeline({getContext:()=>current,request:(_path,options)=>{signal=options.signal;return new Promise(resolve=>{finish=resolve;});},onChange:update=>updates.push(update)});
+    const pending=controller.restore();if(changed)current={...current,...changed};else controller.invalidate();
+    finish({status:'AVAILABLE',result:proposal({cached:true})});assert.equal(await pending,false);assert.equal(controller.getResult(),null);assert.equal(updates.some(update=>update.status==='READY'),false);if(!changed)assert.equal(signal.aborted,true);
+  }
+});
+
+test('only explicit force generation sends refresh and stale cached weather never replaces weather',async()=>{
+  const calls=[],weatherUpdates=[];
+  const controller=createAITimeline({getContext:()=>context,request:async(path,options)=>{calls.push({path,options});return proposal({cached:true,weatherInvalidated:true});},onWeather:value=>weatherUpdates.push(value)});
+  await controller.run();assert.deepEqual(calls[0].options.body,{expectedVersion:2});assert.equal(weatherUpdates.length,0);
+  await controller.run({force:true});assert.deepEqual(calls[1].options.body,{expectedVersion:2,refresh:true});assert.equal(weatherUpdates.length,0);
+});
+
+test('weather invalidation during saved timeline restore retains proposal without publishing weather',async()=>{
+  let finish;const weatherUpdates=[];
+  const controller=createAITimeline({getContext:()=>context,request:()=>new Promise(resolve=>{finish=resolve;}),onWeather:value=>weatherUpdates.push(value)});
+  const pending=controller.restore();controller.clearWeather();finish({status:'AVAILABLE',result:proposal({weather:{sourceType:'WEB_SEARCH',temperatureC:24},weatherAdvice:'过期天气'})});
+  assert.equal(await pending,true);assert.equal(controller.getResult().weatherInvalidated,true);assert.equal(controller.getResult().weather,null);assert.equal(controller.getResult().proposalId,'proposal-a');assert.equal(weatherUpdates.length,0);
+});
+
+test('saved timeline results must match their trip, date, version and node shape',async()=>{
+  for(const changed of [{tripId:'wrong'},{date:'wrong'},{baseVersion:999},{stops:null},{legs:null}]){
+    let published=0;
+    const controller=createAITimeline({getContext:()=>context,request:async()=>({status:'AVAILABLE',result:proposal(changed)}),onChange:()=>published++});
+    assert.equal(await controller.restore(),false);assert.equal(controller.getResult(),null);assert.equal(published,0);
+  }
+});
+
+test('timeline memory getters and reuse expire weather without generation or clearing current weather',async t=>{
+  const fetchedAt=new Date().toISOString();let now=Date.parse(fetchedAt);
+  t.mock.method(Date,'now',()=>now);
+  for(const read of ['getResult','run']){
+    now=Date.parse(fetchedAt);let calls=0;const weatherUpdates=[],updates=[];
+    const controller=createAITimeline({getContext:()=>context,request:async()=>{calls++;return proposal({weather:{sourceType:'WEB_SEARCH',temperatureC:24,fetchedAt},weatherAdvice:'旧天气'});},onWeather:weather=>weatherUpdates.push(weather),onChange:update=>updates.push(update)});
+    await controller.run();now+=10*60*1000+1;
+    if(read==='run')await controller.run();
+    const restored=controller.getResult();assert.equal(restored.weather,null);assert.equal(restored.weatherAdvice,'');assert.equal(restored.weatherInvalidated,true);assert.equal(restored.stops.length,2);assert.equal(calls,1);assert.equal(weatherUpdates.length,1);assert.notEqual(weatherUpdates[0],null);
+    if(read==='run'){assert.equal(updates.at(-1).result.cached,true);assert.match(timelineResultHTML(restored),/已保存的攻略/);}
+  }
+});

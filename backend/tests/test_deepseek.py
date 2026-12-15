@@ -230,3 +230,24 @@ def test_missing_key_api_does_not_call_provider(tmp_path, monkeypatch):
         assert response.json()['error']['code'] == 'DEEPSEEK_NOT_CONFIGURED'
         assert client.get('/api/capabilities').json()['data']['aiGuide']['available'] is False
         assert captured == []
+
+
+def test_generate_guide_enforces_total_timeout_and_distinguishes_incomplete_output(monkeypatch):
+    import time as _time
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'sk-private-test')
+    trip = demo_trip()
+    calls = []
+    def slow_bad(request):
+        calls.append(request)
+        _time.sleep(0.14)
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': '{"summary":"请在11:10出发"}'}}]})
+    with pytest.raises(deepseek.GuideError) as timed:
+        deepseek.generate_guide(trip, '2026-11-13', conditions(trip, '2026-11-13'), httpx.MockTransport(slow_bad), total_timeout=0.10)
+    assert timed.value.status == 504 and timed.value.code == 'DEEPSEEK_TIMEOUT'
+    assert '超时' in timed.value.message and len(calls) == 1
+
+    truncated = httpx.MockTransport(lambda req: httpx.Response(200, json={'choices': [{'finish_reason': 'length', 'message': {'content': '{"summary":"截断'}}]}))
+    with pytest.raises(deepseek.GuideError) as inc:
+        deepseek.generate_guide(trip, '2026-11-13', conditions(trip, '2026-11-13'), truncated)
+    assert inc.value.status == 502 and inc.value.code == 'DEEPSEEK_INVALID_RESPONSE'
+    assert '输出不完整' in inc.value.message and '超时' not in inc.value.message

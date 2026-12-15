@@ -172,3 +172,54 @@ def test_version_is_rechecked_after_provider_call_and_cache_reads_do_not_consume
                 db.commit()
         app.state.place_introductions.transport=provider(callback=change_version)
         assert client.post(root,json={'expectedVersion':1,'refresh':True}).status_code==409
+
+
+def test_grounding_fallback_recovers_when_gateway_lacks_web_search_and_remembers_capability(tmp_path,monkeypatch):
+    monkeypatch.setenv('AMAP_WEBSERVICE_KEY','amap-test-key')
+    baike_url='https://baike.baidu.com/item/%E6%B5%99%E6%B1%9F%E7%9C%81%E5%8D%9A%E7%89%A9%E9%A6%86%E4%B9%8B%E6%B1%9F%E9%A6%86%E5%8C%BA'
+    amap_url='https://ditu.amap.com/detail/B0I15SU50Z'
+    llm_calls=[]
+
+    def llm_respond(request):
+        llm_calls.append(request)
+        payload=json.loads(request.content)
+        context=json.loads(payload['messages'][1]['content'])
+        if 'tools' in payload:
+            return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{
+                'content':json.dumps(answer(placeName=context['placeName'],sourceUrls=[]),ensure_ascii=False),
+                'server_tool_calls':[]}}]})
+        sources=context.get('sources') or []
+        returned_name='浙江省博物馆之江馆区' if context['placeName']=='浙江省博物馆之江馆' else context['placeName']
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{
+            'content':json.dumps(answer(placeName=returned_name,sourceUrls=[s['url'] for s in sources]),ensure_ascii=False)}}]})
+
+    def grounding_respond(request):
+        url=str(request.url)
+        if 'BaikeLemmaCardApi' in url:
+            key=request.url.params.get('bk_key','')
+            if key in ('浙江省博物馆之江馆区','中国丝绸博物馆'):
+                return httpx.Response(200,json={'title':key,'url':baike_url if '浙' in key else 'https://baike.baidu.com/subview/112580/112580.htm',
+                    'abstract':f'{key}位于浙江省杭州市西湖区，是知名文化博物馆。','card':[{'name':'地理位置','value':['浙江省杭州市']}]})
+            return httpx.Response(200,json={})
+        if 'restapi.amap.com/v5/place/text' in url:
+            return httpx.Response(200,json={'status':'1','pois':[{'id':'B0I15SU50Z','name':'浙江省博物馆(之江馆区)',
+                'cityname':'杭州市','adname':'西湖区','address':'之江文化中心','type':'科教文化服务;博物馆','business':{'rating':'4.8'}}]})
+        return httpx.Response(404)
+
+    service=introduction.PlaceIntroductionSearch(
+        tmp_path,
+        transport=httpx.MockTransport(llm_respond),
+        grounding_transport=httpx.MockTransport(grounding_respond),
+    )
+    first=service.search('杭州','浙江省博物馆之江馆','ATTRACTION')
+    assert first['status']=='AVAILABLE' and first['cached'] is False
+    assert [s['url'] for s in first['sources']]==[baike_url,amap_url]
+    # First call probed web_search (empty server_tool_calls), then ran grounded synthesis
+    assert len(llm_calls)==2
+    # Second distinct place skips the unsupported web_search probe directly (only 1 LLM call)
+    second=service.search('杭州','中国丝绸博物馆·锦绣馆','ATTRACTION')
+    assert second['status']=='AVAILABLE'
+    assert len(llm_calls)==3
+    # Generic placeholder skips LLM entirely and returns NOT_FOUND
+    generic=service.search('杭州','龙井村特色茶餐','MEAL')
+    assert generic['status']=='NOT_FOUND' and len(llm_calls)==3

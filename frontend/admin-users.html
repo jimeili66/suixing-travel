@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>账号管理 · 随行智旅</title>
+  <style>
+    :root { color-scheme: light; --paper: #f2f5ed; --ink: #172d26; --muted: #50655b; --line: #d5dfd4; --green: #13594b; }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 1rem/1.55 system-ui, "Microsoft YaHei", sans-serif; }
+    a { color: var(--green); text-underline-offset: .23em; }
+    header { background: #fcfdf8; border-bottom: 1px solid var(--line); }
+    nav, main { width: min(calc(100% - 2rem), 64rem); margin-inline: auto; }
+    nav { min-height: 4rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    nav a:first-child { color: var(--ink); font-weight: 750; text-decoration: none; }
+    main { padding-block: clamp(2rem, 6vw, 4.5rem); }
+    .heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }
+    h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 2.7rem); letter-spacing: -.035em; }
+    .heading p, #status, #page-label { margin: 0; color: var(--muted); }
+    .panel { overflow: hidden; border: 1px solid var(--line); border-radius: 1rem; background: #fcfdf8; }
+    .toolbar, .status, .pagination { padding: 1rem clamp(.85rem, 3vw, 1.5rem); }
+    .toolbar { border-bottom: 1px solid var(--line); }
+    label { display: block; margin-bottom: .4rem; font-size: .875rem; font-weight: 650; }
+    .search { display: flex; gap: .55rem; max-width: 32rem; }
+    input, button { min-height: 2.65rem; font: inherit; border-radius: .5rem; }
+    input { min-width: 0; flex: 1; padding: .45rem .7rem; border: 1px solid #adbdaf; color: inherit; background: #fff; }
+    button { padding-inline: .85rem; cursor: pointer; border: 1px solid #adbdaf; color: var(--green); background: #fff; white-space: nowrap; }
+    button[type="submit"] { background: var(--green); color: #fff; border-color: var(--green); }
+    button:disabled { opacity: .55; cursor: default; }
+    :focus-visible { outline: 2px solid #147465; outline-offset: 3px; }
+    #status-link, #retry { display: inline-block; margin-top: .6rem; }
+    table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+    th, td { padding: .85rem clamp(.65rem, 3vw, 1.5rem); overflow-wrap: anywhere; }
+    th { background: #e9f0e7; color: #345246; font-size: .85rem; }
+    td { border-bottom: 1px solid var(--line); }
+    th:last-child { width: 36%; }
+    td:first-child { font-weight: 650; }
+    time { font-variant-numeric: tabular-nums; }
+    .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+    @media (max-width: 32rem) { td, th { font-size: .8rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <nav aria-label="管理页面导航">
+      <a href="/index.html">随行智旅</a>
+      <a href="/index.html">返回行程</a>
+    </nav>
+  </header>
+  <main>
+    <div class="heading">
+      <h1>账号管理</h1>
+      <p id="account-count" hidden></p>
+    </div>
+    <section class="panel" aria-label="注册用户">
+      <form class="toolbar" id="account-search" role="search" hidden>
+        <label for="account-query">搜索注册用户</label>
+        <div class="search">
+          <input type="search" id="account-query" name="q" maxlength="60" placeholder="用户名或昵称">
+          <button type="submit">搜索</button>
+        </div>
+      </form>
+      <div class="status" id="account-message">
+        <p id="status" role="status">正在读取账号…</p>
+        <a id="status-link" href="/index.html" hidden>前往随行智旅</a>
+        <button id="retry" type="button" hidden>重试</button>
+      </div>
+      <table id="account-table" aria-label="注册用户列表" hidden>
+        <thead><tr><th scope="col">用户名</th><th scope="col">昵称</th><th scope="col">注册时间（北京时间）</th></tr></thead>
+        <tbody id="account-rows"></tbody>
+      </table>
+      <div class="pagination" id="account-pages" hidden>
+        <button id="previous" type="button">上一页</button>
+        <span id="page-label" aria-live="polite"></span>
+        <button id="next" type="button">下一页</button>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/js/admin-users.js?v=1"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 
 ## 打开使用
 
-本次服务运行在 **http://127.0.0.1:8001/index.html**。8000已有其他服务，本项目未修改或停止它。原8765静态页面也保持原样；请使用8001地址体验后端。
+本地预览默认地址：**http://127.0.0.1:18081/index.html**。8001 等端口可能被 Windows 保留；本项目不会修改系统端口设置或停止其他服务。
 
 首次页面提供登录、注册和“进入演示”。演示无需固定密码。每个浏览器会获得独立的演示身份，保存自己的示例与操作，不会与另一浏览器共享私人记录。真实使用请注册自己的账号。
 
@@ -16,8 +16,10 @@
 
 ```powershell
 cd E:\codex2\suixing-travel
-.\Start-App.ps1 -Port 8001
+.\Start-App.ps1 -Port 18082
 ```
+
+如果默认端口不可用，且预览没有在运行，请使用上面的命令（18082 仅为示例），并打开启动窗口显示的地址。
 
 请保持使用127.0.0.1，避免和localhost混用导致Cookie或来源不同。首次正常部署本项目的电脑需要Python 3.11或更新版本、网络安装依赖。
 
@@ -26,7 +28,7 @@ cd E:\codex2\suixing-travel
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 18081
 ```
 
 启动时自动运行Alembic升级，既有数据保留。不要把服务直接以开发配置暴露到公网。
@@ -89,10 +91,13 @@ DeepSeek攻略及联网天气已使用现有用户密钥完成真实查询验证
 
 ## 数据与维护
 
+登录后访问 `/admin/users` 可查看、搜索正式注册账号。管理员也可以在右上角「当前账户」中打开「账号管理」。
+启用管理员权限时，在服务器的 `.env` 中设置 `ADMIN_USER_IDS`，填写对应账号在 `users` 表中的 `id`（多个 ID 用英文逗号分隔），然后重启服务。也可以登录对应账号后，从 `/api/auth/me` 的 `data.id` 取得 ID。部署到使用新数据库的服务器时，先注册管理者账号，再使用该服务器生成的 ID。
+
 - 业务数据库：`data/travel.sqlite3`，SQLite WAL。
 - 私人文件：`uploads/`，未公开挂载。
 - 初始来源：原前端备份在 `docs/frontend-original.html`。
-- 接口合同：`docs/CONTRACT.md`；运行中开发文档：http://127.0.0.1:8001/docs 。
+- 接口合同：`docs/CONTRACT.md`；运行中开发文档：http://127.0.0.1:18081/docs 。
 - 删除或迁移项目前，先停止服务并备份整个data、uploads目录；WAL模式数据库应在停止后完整备份。
 - 生产设置APP_ENV=production、DEMO_ENABLED=false，使用HTTPS、Secure Cookie和明确ALLOWED_ORIGINS。公网部署、邮件/短信、支付、官方票务、多成员邀请投票界面均不在本地首版交付范围。
 - TripMember与OWNER/EDITOR/VIEWER对象权限已建立，现有界面仍以独行流程为主。

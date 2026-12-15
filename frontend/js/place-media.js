@@ -11,6 +11,7 @@ const records=[
   {city:'广州',names:['永庆坊','永庆坊与西关骑楼漫步'],file:'yongqingfang',label:'广州永庆坊',original:'Yongqingfang_1.jpg',author:'钉钉',license:'CC BY-SA 4.0',licenseUrl:license4},
   {city:'杭州',names:['雷峰塔','雷峰夕照','雷峰塔景区'],file:'leifeng',label:'西湖雷峰塔',original:'Leifeng_Pagoda_at_West_Lake_(Xi_Hu),_Hangzhou.jpg',author:'Peter',license:'CC BY 2.0',licenseUrl:'https://creativecommons.org/licenses/by/2.0/'},
   {city:'杭州',names:['浙江省博物馆之江馆','浙江省博物馆之江馆区','浙博之江馆'],file:'zhijiang',label:'浙江省博物馆之江馆区',original:'浙博之江,_2023-09-26_26.jpg',author:'Siyuwj',license:'CC BY-SA 4.0',licenseUrl:license4},
+  {city:'杭州',area:'龙井村',kind:'MEAL',file:'longjing-village',label:'杭州龙井村',caption:'附近实景',original:'20260424 Longjing Village.jpg',author:'Windmemories',license:'CC BY-SA 4.0',licenseUrl:license4},
   {city:'杭州',names:['中国丝绸博物馆','中国丝绸博物馆锦绣馆'],file:'silk-museum',label:'中国丝绸博物馆外观',original:'China_Silk_Museum,_2017-11-12_01.jpg',author:'Siyuwj',license:'CC BY-SA 4.0',licenseUrl:license4},
   {city:'北京',names:['中国国家博物馆','国家博物馆'],file:'national-museum',label:'中国国家博物馆外观',original:'National_Museum_of_China_front_facade_2014.jpg',author:'Daniel Case',license:'CC BY-SA 3.0',licenseUrl:'https://creativecommons.org/licenses/by-sa/3.0/'},
   {city:'北京',names:['前门大街','前门步行街'],file:'qianmen-street',label:'北京前门大街实景',original:'Qianmen_Street_1.jpg',author:'poeloq',license:'CC BY 2.0',licenseUrl:'https://creativecommons.org/licenses/by/2.0/'},
@@ -18,15 +19,31 @@ const records=[
 const plain=value=>String(value ?? '').toWellFormed().trim().replace(/\s+/g,' ');
 const key=value=>plain(value).normalize('NFKC').replace(/[\s·・()]/g,'');
 
+const stripParens=value=>String(value || '').replace(/[（(][^）)]*[）)]/g,'').trim();
+const genericPhotoName=/就近|一带|周边|尚未|待定|老字号茶楼|特色茶餐|午茶午餐|\bMOCK\b/i;
+const mealAreaName=/^([\u3400-\u9fff·]{1,24}?(?:地铁站|步行街|街区|片区|景区|商圈|公园|古镇|村|路|巴扎|桥|广场|大道|大街|巷|胡同|坊|寺|庙|塔|山|湖|江|河|海|湾|岛|滩|门|楼|馆|院|宫|园|城|镇|市场|夜市|码头|口))(?:(?:附近|周边|一带)?(?:特色茶餐|午茶午餐|午餐|晚餐|早餐|用餐|午饭|晚饭|小吃|餐饮|茶歇|休息|小憩|歇脚|自由活动)|(?:附近|周边|一带)(?:餐厅|饭店|美食|茶馆|咖啡馆|咖啡))$/;
+
+function mealArea(stop){
+  if(!['MEAL','REST'].includes(stop?.kind))return '';
+  const place=stripParens(stop.place?.name);
+  const title=stripParens(stop.title);
+  const placeMatch=place?mealAreaName.exec(place):null;
+  const titleMatch=title?mealAreaName.exec(title):null;
+  const area=(place && (genericPhotoName.test(place) || placeMatch)?placeMatch:titleMatch)?.[1];
+  if(!area || genericPhotoName.test(area) || /^(某|附近|当地)/.test(area) || (place && place!==area && !genericPhotoName.test(place) && !placeMatch))return '';
+  return area;
+}
+
 export const canFindPlacePhoto=stop=>['ATTRACTION','REST','PERFORMANCE','MEAL'].includes(stop?.kind)
-  && !/就近|一带|周边|尚未|待定|老字号茶楼|特色茶餐|午茶午餐|\bMOCK\b/i.test(String(stop?.place?.name || stop?.title || ''));
+  && (!genericPhotoName.test(stripParens(stop?.place?.name) || String(stop?.title || '')) || Boolean(mealArea(stop)));
 
 export function photoForPlace(stop,city){
   if(stop?.photo)return stop.photo;
   const cityKey=key(city).replace(/市$/,'');
   const name=key(stop?.title) || key(stop?.place?.name);
+  const area=mealArea(stop);
   // A specific title takes precedence over a generic or conflicting POI name.
-  const record=records.find(item=>item.city===cityKey && (!item.kind || item.kind===stop?.kind) && item.names.includes(name));
+  const record=records.find(item=>item.city===cityKey && (!item.kind || item.kind===stop?.kind) && (item.area?item.area===area:item.names.includes(name)));
   if(!record)return null;
   return {...record,src:`/js/place-media/${record.file}.jpg`,sourceUrl:`https://commons.wikimedia.org/wiki/File:${encodeURIComponent(record.original)}`};
 }

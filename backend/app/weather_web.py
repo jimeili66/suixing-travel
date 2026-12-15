@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 from threading import RLock
 from typing import Literal
 from urllib.parse import urlsplit
@@ -17,7 +18,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, ValidationError
 
-from .deepseek import GuideError, settings
+from .database import ROOT
+from .deepseek import GenerationCancelled, GuideError, is_generation_cancelled, settings, weather_budget
 from .schemas import Strict
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -25,6 +27,34 @@ TRUSTED_DOMAINS = ('weather.com.cn', 'nmc.cn', 'cma.gov.cn')
 CACHE_POLICY = 'verified-weather-v1'
 CACHE_LIMIT = 128
 CACHE_TTL = timedelta(minutes=10)
+
+
+def _amap_webservice_key():
+    if 'AMAP_WEBSERVICE_KEY' in os.environ:
+        return os.environ['AMAP_WEBSERVICE_KEY'].strip()
+    try:
+        for line in (ROOT / '.env').read_text(encoding='utf-8-sig').splitlines():
+            key, separator, value = line.partition('=')
+            if separator and key.strip() == 'AMAP_WEBSERVICE_KEY':
+                return value.strip().strip('"').strip("'")
+    except (OSError, UnicodeError):
+        pass
+    return ''
+
+
+def _parse_amap_reporttime(value):
+    text = (value or '').strip()
+    if not text:
+        return None
+    parsed = datetime.strptime(text, '%Y-%m-%d %H:%M:%S').replace(tzinfo=SHANGHAI)
+    return parsed
+
+
+def _bounded_temp(value):
+    number = float(value)
+    if not (-90.0 <= number <= 65.0):
+        raise ValueError('Temperature out of range')
+    return round(number, 1)
 
 
 class WeatherAnswer(Strict):
@@ -204,10 +234,12 @@ def alternate_daily_forecast(data,city,now,target_day):
 
 
 class WeatherSearch:
-    def __init__(self, transport=None, clock=None, cache_dir=None):
+    def __init__(self, transport=None, clock=None, cache_dir=None, amap_transport=None):
         self.transport = transport
+        self.amap_transport = amap_transport
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._cache = OrderedDict()
+        self._adcodes = {}
         self._lock = RLock()
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
         self._prune_disk_cache()
@@ -323,15 +355,142 @@ class WeatherSearch:
                 return deepcopy(entry[1])
         return None
 
+    def _resolve_amap_adcode(self, client, amap_key, city):
+        norm = normalized_city(city)
+        if not norm:
+            return None
+        with self._lock:
+            cached = self._adcodes.get(norm)
+        if cached:
+            return cached
+        res = client.get('https://restapi.amap.com/v3/config/district',
+                         params={'key': amap_key, 'keywords': norm, 'subdistrict': 0})
+        if res.status_code != 200:
+            return None
+        data = res.json()
+        if str(data.get('status')) != '1':
+            return None
+        districts = data.get('districts') or []
+        chosen = None
+        for item in districts:
+            if not isinstance(item, dict):
+                continue
+            name = normalized_city(item.get('name') or '')
+            adcode = str(item.get('adcode') or '').strip()
+            if not re.fullmatch(r'\d{6}', adcode):
+                continue
+            if name == norm and item.get('level') in ('city', 'district', 'province'):
+                chosen = adcode
+                break
+            if chosen is None and norm in name:
+                chosen = adcode
+        if chosen:
+            with self._lock:
+                if len(self._adcodes) >= 256:
+                    self._adcodes.clear()
+                self._adcodes[norm] = chosen
+        return chosen
+
+    def _search_amap(self, city, target_day, now, forecast_only=False):
+        amap_key = _amap_webservice_key()
+        if not amap_key:
+            return None
+        today_shanghai = now.astimezone(SHANGHAI).date().isoformat()
+        try:
+            if is_generation_cancelled():
+                raise GenerationCancelled()
+            with httpx.Client(timeout=httpx.Timeout(6.0, connect=4.0), transport=self.amap_transport, trust_env=False, follow_redirects=False) as client:
+                adcode = self._resolve_amap_adcode(client, amap_key, city)
+                if not adcode:
+                    return None
+                if is_generation_cancelled():
+                    raise GenerationCancelled()
+                if not forecast_only and target_day == today_shanghai:
+                    res = client.get('https://restapi.amap.com/v3/weather/weatherInfo',
+                                     params={'key': amap_key, 'city': adcode, 'extensions': 'base'})
+                    if is_generation_cancelled():
+                        raise GenerationCancelled()
+                    if res.status_code == 200:
+                        data = res.json()
+                        lives = data.get('lives') or []
+                        if str(data.get('status')) == '1' and lives and isinstance(lives[0], dict):
+                            live = lives[0]
+                            desc = (live.get('weather') or '').strip()
+                            raw_temp = live.get('temperature_float') or live.get('temperature')
+                            report_dt = _parse_amap_reporttime(live.get('reporttime'))
+                            if desc and raw_temp is not None and report_dt is not None:
+                                age = now - report_dt
+                                if report_dt.date().isoformat() == target_day and -timedelta(minutes=15) <= age <= timedelta(hours=12):
+                                    temp_c = _bounded_temp(raw_temp)
+                                    reported_iso = report_dt.isoformat(timespec='seconds')
+                                    return {
+                                        'city': city, 'date': target_day, 'conditionType': 'OBSERVATION',
+                                        'temperatureC': temp_c, 'lowC': None, 'highC': None, 'description': desc[:160],
+                                        'observedAt': reported_iso, 'reportedAt': reported_iso, 'reportedAtKind': 'OBSERVATION_TIME',
+                                        'fetchedAt': now.isoformat(timespec='seconds'), 'sourceType': 'WEB_SEARCH', 'provider': 'AMAP',
+                                        'rainProbability': None, 'status': 'AVAILABLE',
+                                        'sources': [{'title': f'{city}实时天气（高德气象）', 'url': 'https://www.amap.com/'}],
+                                        'notice': '高德天气接口实况资料；现场天气请以气象部门最新实测为准。',
+                                    }
+                res = client.get('https://restapi.amap.com/v3/weather/weatherInfo',
+                                 params={'key': amap_key, 'city': adcode, 'extensions': 'all'})
+                if is_generation_cancelled():
+                    raise GenerationCancelled()
+                if res.status_code != 200:
+                    return None
+                data = res.json()
+                forecasts = data.get('forecasts') or []
+                if str(data.get('status')) != '1' or not forecasts or not isinstance(forecasts[0], dict):
+                    return None
+                forecast = forecasts[0]
+                report_dt = _parse_amap_reporttime(forecast.get('reporttime'))
+                reported_iso = report_dt.isoformat(timespec='seconds') if report_dt else now.astimezone(SHANGHAI).isoformat(timespec='seconds')
+                for cast in forecast.get('casts') or []:
+                    if not isinstance(cast, dict) or cast.get('date') != target_day:
+                        continue
+                    day_w = (cast.get('dayweather') or '').strip()
+                    night_w = (cast.get('nightweather') or '').strip()
+                    desc = day_w if day_w == night_w or not night_w else (f'{day_w}转{night_w}' if day_w else night_w)
+                    raw_day = cast.get('daytemp_float') or cast.get('daytemp')
+                    raw_night = cast.get('nighttemp_float') or cast.get('nighttemp')
+                    if not desc or raw_day is None or raw_night is None:
+                        continue
+                    t1, t2 = _bounded_temp(raw_day), _bounded_temp(raw_night)
+                    low_c, high_c = (t1, t2) if t1 <= t2 else (t2, t1)
+                    return {
+                        'city': city, 'date': target_day, 'conditionType': 'FORECAST',
+                        'temperatureC': None, 'lowC': low_c, 'highC': high_c, 'description': desc[:160],
+                        'observedAt': None, 'reportedAt': reported_iso, 'reportedAtKind': 'SEARCH_SOURCE_TIME',
+                        'fetchedAt': now.isoformat(timespec='seconds'), 'sourceType': 'WEB_SEARCH', 'provider': 'AMAP',
+                        'rainProbability': None, 'status': 'AVAILABLE',
+                        'sources': [{'title': f'{city}天气预报（高德气象）', 'url': 'https://www.amap.com/'}],
+                        'notice': '高德天气接口预报资料；现场天气请以气象部门最新实测为准。',
+                    }
+        except GenerationCancelled:
+            raise
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
+            return None
+        return None
+
     def search(self, city, target_date=None, forecast_only=False):
         cached = self.cached(city, target_date=target_date, forecast_only=forecast_only)
         if cached:
             return cached
+        now = self.clock()
+        target_day = target_date if target_date is not None else now.astimezone(SHANGHAI).date().isoformat()
+        if self.transport is None or self.amap_transport is not None:
+            amap_result = self._search_amap(city, target_day, now, forecast_only=forecast_only)
+            if amap_result is not None:
+                with self._lock:
+                    key = (normalized_city(city), target_day, forecast_only)
+                    self._cache[key] = (now, deepcopy(amap_result))
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > CACHE_LIMIT:
+                        self._cache.popitem(last=False)
+                return deepcopy(amap_result)
         config = settings(web=True)
         if not config['DEEPSEEK_API_KEY']:
             raise GuideError(503, 'DEEPSEEK_NOT_CONFIGURED', '请先在本地配置 DeepSeek 密钥。')
-        now = self.clock()
-        target_day = target_date if target_date is not None else now.astimezone(SHANGHAI).date().isoformat()
         forecast_instruction = (
             '只返回所请求日期的每日预报FORECAST，temperatureC和observedAt必须null，提供lowC/highC。'
             '不得用实况或其他日期天气替代；不得从每日预报推算或编造逐小时天气。'
@@ -351,12 +510,22 @@ class WeatherSearch:
                   '"observedAt":null,"sourceUrl":"真实搜索结果中的HTTPS来源URL"}。'
                   '查不到就字段null，不要猜测。当前查询资料：' + json.dumps({'city': city, 'date': target_day, 'now': now.astimezone(SHANGHAI).isoformat()}, ensure_ascii=False))
         try:
-            with httpx.Client(timeout=httpx.Timeout(40, connect=8), transport=self.transport, trust_env=False, follow_redirects=False) as client:
+            if is_generation_cancelled():
+                raise GenerationCancelled()
+            read_timeout, bounded = weather_budget(40.0)
+            if bounded and read_timeout <= 0:
+                raise httpx.ReadTimeout('Weather search budget exhausted')
+            deadline = time.monotonic() + read_timeout
+            with httpx.Client(timeout=httpx.Timeout(read_timeout, connect=min(8.0, read_timeout)), transport=self.transport, trust_env=False, follow_redirects=False) as client:
                 response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions',
                                        headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
                                        json={'model': config['DEEPSEEK_MODEL'], 'messages': [{'role': 'user', 'content': prompt}],
                                              'tools': [{'type': 'deepseek_web_search'}], 'thinking': {'type': 'disabled'},
                                              'max_tokens': 1400, 'stream': False})
+            if is_generation_cancelled():
+                raise GenerationCancelled()
+            if bounded and time.monotonic() > deadline:
+                raise httpx.ReadTimeout('Weather search budget exceeded')
             errors = {401: ('DEEPSEEK_AUTH_FAILED', 'DeepSeek 密钥认证失败，请检查本地配置。'),
                       402: ('DEEPSEEK_BALANCE_LOW', 'DeepSeek 余额不足，暂时无法查询天气。'),
                       429: ('DEEPSEEK_RATE_LIMITED', 'DeepSeek 查询繁忙，请稍后重试。')}

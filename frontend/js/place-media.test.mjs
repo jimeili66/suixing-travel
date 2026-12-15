@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {photoForPlace,placeSearchLinks} from './place-media.js';
+import {existsSync} from 'node:fs';
+import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js';
 
 test('photo matches the city and the specific branch, with attribution',()=>{
   const stop={title:'南越王博物院（王墓展区）',place:{name:'南越王博物院'}};
@@ -24,4 +25,24 @@ test('platform jumps encode user-supplied names as search text only',()=>{
   assert.equal(urls[3].searchParams.get('keyword'),query);
   assert(urls.every(url=>!url.hash && !url.searchParams.has('url')));
   assert.equal(placeSearchLinks({title:' '},'北京').links.length,0);
+});
+
+test('canFindPlacePhoto allows named meal districts with parenthetical notes while skipping generic meals',()=>{
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'吉大片区午餐',place:{name:'吉大商圈（园林路一带餐饮）'}}),true);
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'公园前一带午餐'}),false);
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'龙井村特色茶餐',place:{name:'龙井村特色茶餐'}}),true);
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'宽窄巷子街区周边午餐'}),true);
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'大巴扎附近餐厅',place:{name:'大巴扎附近餐厅'}}),true);
+  assert.equal(canFindPlacePhoto({kind:'REST',title:'二道桥周边休息',place:{name:'二道桥周边休息'}}),true);
+  assert.equal(canFindPlacePhoto({kind:'MEAL',title:'附近某个村周边午餐'}),false);
+});
+
+test('the named Hangzhou tea stop has an attributed local area photo',()=>{
+  const stop={kind:'MEAL',title:'龙井村特色茶餐'};
+  const photo=photoForPlace(stop,'杭州市');
+  assert.equal(photo.caption,'附近实景');
+  assert.equal(photo.label,'杭州龙井村');
+  assert.equal(photo.author,'Windmemories');
+  assert.ok(existsSync(new URL(`./place-media/${photo.file}.jpg`,import.meta.url)));
+  assert.equal(photoForPlace(stop,'广州'),null);
 });

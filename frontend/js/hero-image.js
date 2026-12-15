@@ -5,16 +5,29 @@ export function heroDestination(dashboard){
   return {date:dashboard?.day?.date,destination:dashboard?.trip?.city || null,stopId:null};
 }
 
+const ALLOWED_HERO_SOURCES={
+  'Pexels':{hosts:['www.pexels.com'],license:'https://www.pexels.com/license/',path:/^\/photo\/(?:[a-z0-9-]+-)?\d+\/$/},
+  'Unsplash':{hosts:['unsplash.com','images.unsplash.com'],license:'https://unsplash.com/license',path:/^\/(?:photos\/|photo-)/},
+  'Pixabay':{hosts:['pixabay.com'],license:'https://pixabay.com/service/license-summary/',path:/^\/(?:[a-z]{2}\/)?photos\//},
+  'Wikimedia Commons':{hosts:['commons.wikimedia.org','upload.wikimedia.org'],license:'https://commons.wikimedia.org/wiki/Commons:Licensing',path:/^\/(?:wiki\/File:|wikipedia\/commons\/)/},
+  '维基百科':{hosts:['zh.wikipedia.org','en.wikipedia.org'],license:'https://creativecommons.org/licenses/by-sa/4.0/',path:/^\/wiki\//},
+  '百度百科':{hosts:['baike.baidu.com'],license:'https://baike.baidu.com/',path:/^\/item\//},
+  '携程旅行':{hosts:['you.ctrip.com'],license:'https://you.ctrip.com/',path:/^\/.+/},
+  '马蜂窝':{hosts:['www.mafengwo.cn'],license:'https://www.mafengwo.cn/',path:/^\/.+/},
+  'Trip.com':{hosts:['www.trip.com'],license:'https://www.trip.com/',path:/^\/.+/},
+};
+
 export function validateHeroImage(value,context){
-  if(value?.status!=='AVAILABLE' || value.city!==context?.city || value.sourceName!=='Pexels' || value.licenseUrl!=='https://www.pexels.com/license/')return null;
+  const rule=ALLOWED_HERO_SOURCES[value?.sourceName];
+  if(value?.status!=='AVAILABLE' || value.city!==context?.city || !rule || value.licenseUrl!==rule.license)return null;
   if(context.date && (value.date!==context.date || value.destination!==context.destination || value.stopId!==context.stopId))return null;
   const prefix=`/api/trips/${encodeURIComponent(context.tripId)}/hero-image/file/`;
   const suffix=context.date?`?date=${encodeURIComponent(context.date)}`:'';
   if(typeof value.imageUrl!=='string' || !value.imageUrl.startsWith(prefix) || !value.imageUrl.endsWith(suffix) || !/^[a-f0-9]{64}$/.test(value.imageUrl.slice(prefix.length,suffix?-suffix.length:undefined)))return null;
   try{
     const url=new URL(value.sourceUrl);
-    if(url.protocol!=='https:' || url.hostname!=='www.pexels.com' || url.port || url.username || url.password || url.search || url.hash || !/^\/photo\/(?:[a-z0-9-]+-)?\d+\/$/.test(url.pathname))return null;
-    return {imageUrl:value.imageUrl,sourceUrl:url.href,licenseUrl:value.licenseUrl,sourceName:'Pexels',city:value.city,destination:value.destination,date:value.date,stopId:value.stopId,subject:typeof value.subject==='string'?value.subject.slice(0,160):'',fetchedAt:value.fetchedAt};
+    if(url.protocol!=='https:' || !rule.hosts.includes(url.hostname) || url.port || url.username || url.password || url.search || url.hash || !rule.path.test(url.pathname))return null;
+    return {imageUrl:value.imageUrl,sourceUrl:url.href,licenseUrl:value.licenseUrl,sourceName:value.sourceName,city:value.city,destination:value.destination,date:value.date,stopId:value.stopId,subject:typeof value.subject==='string'?value.subject.slice(0,160):'',fetchedAt:value.fetchedAt};
   }catch{return null;}
 }
 
@@ -115,7 +128,7 @@ export function renderHeroImage(root,update){
   toolbar.querySelector('.hero-photo-status').textContent=update.message || '';
   const sources=toolbar.querySelector('.hero-photo-sources');sources.replaceChildren();
   if(available){
-    for(const [label,url] of [['照片 · Pexels',update.metadata.sourceUrl],['使用许可',update.metadata.licenseUrl]]){
+    for(const [label,url] of [[`照片 · ${update.metadata.sourceName || '公开来源'}`,update.metadata.sourceUrl],['使用许可',update.metadata.licenseUrl]]){
       const link=root.ownerDocument.createElement('a');link.textContent=label;link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';sources.append(link);
     }
   }

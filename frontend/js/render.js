@@ -1,6 +1,6 @@
 import {renderLiveClock} from './live-clock.js?v=aligned-clock-20261116';
-import {scheduleAt,scheduleStatus} from './schedule-clock.js?v=audit-20261118';
-import {photoForPlace,canFindPlacePhoto} from './place-media.js?v=saved-place-photo-1';
+import {scheduleAt,scheduleStatus} from './schedule-clock.js?v=expired-stops-1';
+import {photoForPlace,canFindPlacePhoto} from './place-media.js?v=place-area-photo-2';
 
 export const $ = selector => document.querySelector(selector);
 export const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -210,6 +210,7 @@ export function renderScheduleProgress(dashboard){
     for(const style of ['done','now','lock'])row.classList.toggle(style,stopClass(stop)===style);
     row.querySelector('.t em').textContent=scheduleStatus(stop);
     row.querySelector('.state b').textContent=scheduleStatus(stop);
+    row.querySelectorAll('[data-visit-control]').forEach(control=>{control.hidden=stop.scheduleExpired;});
   });
 }
 
@@ -228,9 +229,10 @@ function stopHTML(stop,i,stops,legs,trip,{preview=false,timePreview=false,advice
   const recorded=stop.recordedStatus || stop.status;
   const immutable = ['COMPLETED','SKIPPED'].includes(recorded);
   const controls = [];
-  if (recorded === 'IN_PROGRESS') controls.push(button(recorded===stop.status?'提前完成':'完成实际记录','complete',stop.id),button('延后 30 分','delay',stop.id));
-  if (recorded === 'PLANNED' && !stops.some(s => (s.recordedStatus || s.status) === 'IN_PROGRESS')) controls.push(button('开始此项','start',stop.id));
-  if (!immutable && !stop.timeLocked && !stop.mustKeep) controls.push(button(recorded === 'IN_PROGRESS' ? recorded===stop.status?'结束当前项':'结束实际记录' : '跳过此项','skip',stop.id));
+  const visitControl=stop.scheduleExpired?'data-visit-control hidden':'data-visit-control';
+  if (recorded === 'IN_PROGRESS') controls.push(button(recorded===stop.status?'提前完成':'完成实际记录','complete',stop.id,visitControl),button('延后 30 分','delay',stop.id,visitControl));
+  if (recorded === 'PLANNED' && !stops.some(s => (s.recordedStatus || s.status) === 'IN_PROGRESS')) controls.push(button('开始此项','start',stop.id,visitControl));
+  if (!immutable && !stop.timeLocked && !stop.mustKeep) controls.push(button(recorded === 'IN_PROGRESS' ? recorded===stop.status?'结束当前项':'结束实际记录' : '跳过此项','skip',stop.id,visitControl));
   if (!immutable) controls.push(button('编辑','edit-stop',stop.id));
   if (recorded === 'PLANNED') {
     if (i > 0 && (stops[i-1].recordedStatus || stops[i-1].status) === 'PLANNED') controls.push(button('上移','move-up',stop.id));
@@ -245,7 +247,7 @@ function stopHTML(stop,i,stops,legs,trip,{preview=false,timePreview=false,advice
   const photo=photoForPlace(stop,trip?.city);
   const details=stop.id==null?'':`<button type="button" class="place-details-button" data-action="place-details" data-id="${escapeHTML(stop.id)}" data-place-scope="${scope}" aria-label="查看${escapeHTML(stop.title)}的景点详情" aria-haspopup="dialog">景点详情 <span aria-hidden="true">→</span></button>`;
   const html = `<article class="row ${stopClass(stop)}" data-place-card${linkable?` data-route-stop="${escapeHTML(stop.id)}" tabindex="-1" aria-label="第 ${i+1} 站：${escapeHTML(stop.title)}"`:''}${stop.clockAligned?` data-clock-stop="${escapeHTML(stop.id)}"`:``}><div class="t">${time(stop.plannedStartAt)}<s>– ${time(stop.forecastEndAt || stop.plannedEndAt)}</s><em>${scheduleStatus(stop) || statusName(stop.status)}</em></div>
-    ${placePhotoHTML(photo,{lookupId:!preview && !photo && canFindPlacePhoto(stop)?stop.id:null})}
+    ${placePhotoHTML(photo,{lookupId:!preview && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
     <div class="place-card-copy"><h3>${title} <span class="code">STOP ${String(i+1).padStart(2,'0')} · ${sourceName(stop.sourceType)}</span></h3>${note?`<p>${escapeHTML(note)}</p>`:''}<div class="facts"><span>${escapeHTML(durationLabel(stop))}</span>${preview?'<span>地点及开放时间待核实</span>':''}${stop.arrivalDeadline ? `<span>到达截止 <b>${time(stop.arrivalDeadline)}</b></span>` : ''}${stop.timeLocked || stop.mustKeep ? '<span>锁定节点</span>' : ''}${stop.actualEndAt ? `<span>实际结束 ${time(stop.actualEndAt)}</span>` : ''}</div><div data-ai-stop-id="${escapeHTML(stop.id)}">${renderAdvice?`<div class="ai-inline-advice"><span class="ai-advice-label">AI参观建议 · 非官方事实</span><p class="ai-plain-text">${escapeHTML(renderAdvice)}</p></div>`:''}</div><div class="place-card-links">${details}${mapLink}</div></div>
     <div class="state"><b>${scheduleStatus(stop) || statusName(stop.status)}</b></div>
     <div class="control">${controls.join('')}</div></article>`;
@@ -257,7 +259,8 @@ function stopHTML(stop,i,stops,legs,trip,{preview=false,timePreview=false,advice
 
 export function placePhotoHTML(photo,{detail=false,lookupId=null,overlay=''}={}){
   const icon='<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="5" width="24" height="22" rx="4"/><circle cx="21" cy="12" r="2.4"/><path d="m5 23 7-8 4 4 3-3 8 7"/></svg>';
-  return `<figure class="place-photo${detail?' place-photo-detail':''}"${lookupId!=null?` data-photo-lookup="${escapeHTML(lookupId)}"`:''}><div class="place-photo-frame">${photo?`<img data-place-photo src="${escapeHTML(photo.src)}" alt="${escapeHTML(photo.label)}" loading="${detail?'eager':'lazy'}" decoding="async">`:''}<span class="place-photo-empty"${photo?' hidden':''}>${icon}<span data-photo-label>暂无实景照片</span></span>${overlay}</div>${photo?`<figcaption><a href="${escapeHTML(photo.sourceUrl)}" target="_blank" rel="noopener noreferrer">${detail?escapeHTML(photo.label)+' · ':photo.caption?escapeHTML(photo.caption)+' · ':''}${escapeHTML(photo.author)}</a> · <a href="${escapeHTML(photo.licenseUrl)}" target="_blank" rel="noopener noreferrer">${escapeHTML(photo.license)}</a></figcaption>`:''}</figure>`;
+  const lookup=lookupId!=null?` data-photo-lookup="${escapeHTML(lookupId)}"${photo?` data-photo-existing="true" data-photo-image-id="${escapeHTML(photo.imageId)}"`:''}`:'';
+  return `<figure class="place-photo${detail?' place-photo-detail':''}"${lookup}><div class="place-photo-frame">${photo?`<img data-place-photo src="${escapeHTML(photo.src)}" alt="${escapeHTML(photo.label)}" loading="${detail?'eager':'lazy'}" decoding="async">`:''}<span class="place-photo-empty"${photo?' hidden':''}>${icon}<span data-photo-label>暂无实景照片</span></span>${overlay}</div>${photo?`<figcaption><a href="${escapeHTML(photo.sourceUrl)}" target="_blank" rel="noopener noreferrer">${detail?escapeHTML(photo.label)+' · ':photo.caption?escapeHTML(photo.caption)+' · ':''}${escapeHTML(photo.author)}</a> · <a href="${escapeHTML(photo.licenseUrl)}" target="_blank" rel="noopener noreferrer">${escapeHTML(photo.license)}</a></figcaption>`:''}</figure>`;
 }
 
 export function travelRowHTML(stop,next,leg,{preview=false}={}){

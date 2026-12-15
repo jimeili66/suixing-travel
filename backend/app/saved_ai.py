@@ -5,10 +5,19 @@ from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock
 from uuid import uuid4
 
 POLICY='saved-ai-v1'
+
+
+class GenerationFlight:
+    def __init__(self,epoch):
+        self.epoch=epoch
+        self.done=Event()
+        self.cancelled=Event()
+        self.result=None
+        self.error=None
 
 
 class SavedAI:
@@ -18,6 +27,8 @@ class SavedAI:
         self.clock=clock or (lambda:datetime.now(timezone.utc))
         self._files=RLock()
         self._locks={}
+        self._epochs={}
+        self._active={}
 
     def _path(self,key):
         digest=sha256(json.dumps([POLICY,*key],ensure_ascii=False).encode('utf-8')).hexdigest()
@@ -75,4 +86,63 @@ class SavedAI:
         return {**deepcopy(result),'cached':False,'saved':True,'savedAt':record['savedAt']}
 
     def discard(self,key):
-        with self._files:self._path(key).unlink(missing_ok=True)
+        with self._files:
+            flight=self._active.pop(key,None)
+            if flight is not None:
+                flight.cancelled.set()
+                flight.done.set()
+            self._epochs[key]=self._epochs.get(key,0)+1
+            self._path(key).unlink(missing_ok=True)
+
+    def acquire_flight(self,key,*,supersede=False):
+        with self._files:
+            existing=self._active.get(key)
+            if supersede and existing is not None:
+                existing.cancelled.set()
+                self._active.pop(key,None)
+                self._epochs[key]=max(self._epochs.get(key,0),existing.epoch)+1
+                existing.done.set()
+                existing=None
+            if existing is not None and not existing.cancelled.is_set():
+                return 'wait',existing
+            epoch=self._epochs.get(key,0)+1
+            self._epochs[key]=epoch
+            flight=GenerationFlight(epoch)
+            self._active[key]=flight
+            return 'owner',flight
+
+    def cancel_flight(self,key,flight):
+        with self._files:
+            flight.cancelled.set()
+            if self._active.get(key) is flight:
+                self._active.pop(key,None)
+                self._epochs[key]=max(self._epochs.get(key,0),flight.epoch)+1
+            flight.done.set()
+
+    def finish_flight_cached(self,key,flight,result):
+        with self._files:
+            if not flight.cancelled.is_set() and self._active.get(key) is flight:
+                flight.result=deepcopy(result)
+                self._active.pop(key,None)
+            flight.done.set()
+
+    def commit_flight(self,key,flight,result,persist_fn=None):
+        with self._files:
+            if flight.cancelled.is_set() or self._epochs.get(key)!=flight.epoch or self._active.get(key) is not flight:
+                flight.done.set()
+                return None
+            if persist_fn is not None:
+                result=persist_fn(result)
+            stored=self.put(key,result)
+            flight.result=deepcopy(stored)
+            self._active.pop(key,None)
+            flight.done.set()
+            return stored
+
+    def fail_flight(self,key,flight,error=None):
+        with self._files:
+            if not flight.cancelled.is_set():
+                flight.error=error
+            if self._active.get(key) is flight:
+                self._active.pop(key,None)
+            flight.done.set()

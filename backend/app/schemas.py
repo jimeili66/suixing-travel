@@ -26,6 +26,7 @@ class Versioned(Strict):
 
 class AIGenerationRequest(Versioned):
     refresh: bool = False
+    supersede: bool = False
 
 
 class RescheduleRequest(Versioned):

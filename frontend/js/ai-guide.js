@@ -79,6 +79,8 @@ function failureText(error){
   if(error.status===401)return '登录已失效，请重新登录后生成。';
   if(error.status===404)return '此行程或日期不可访问，请重新选择行程。';
   if(error.code==='DEEPSEEK_NOT_CONFIGURED')return 'DeepSeek 尚未配置，请在本地 .env 填写 DEEPSEEK_API_KEY 后重新检查配置。';
+  if(error.code==='DEEPSEEK_TIMEOUT' || error.status===504)return `生成超时：${error.message || '等待超过总时限，原有行程未变化，请稍后重试。'}`;
+  if(error.code==='DEEPSEEK_INVALID_RESPONSE' || error.code==='AI_ITINERARY_INVALID')return `输出不完整：${error.message || 'AI 返回内容不完整或格式异常，请重新生成。'}`;
   return `生成失败：${error.message || '暂时无法连接生成服务，请稍后重试。'}`;
 }
 

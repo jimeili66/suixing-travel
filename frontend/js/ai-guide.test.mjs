@@ -210,3 +210,16 @@ test('weather expiration uses available timestamps and preserves unknown-age or 
   for(const value of [{weather:{sourceType:'WEB_SEARCH',temperatureC:24}},{weather:{sourceType:'MOCK',fetchedAt:old},generatedAt:old},{weather:{sourceType:'USER',temperatureC:24}}])assert.equal(stripExpiredWeather(value,now),value);
   const fresh={weather:{sourceType:'WEB_SEARCH',fetchedAt:'2026-11-16T00:10:00Z'},generatedAt:old};assert.equal(stripExpiredWeather(fresh,now),fresh);
 });
+
+test('guide dialog distinguishes timeout errors from incomplete model outputs',async()=>{
+  for(const [err,pattern] of [
+    [Object.assign(new Error('等待超时'),{status:504,code:'DEEPSEEK_TIMEOUT'}),/生成超时/],
+    [Object.assign(new Error('JSON截断'),{status:502,code:'DEEPSEEK_INVALID_RESPONSE'}),/输出不完整/],
+  ]){
+    const ui=modal(),store=createGuideStore();store.setContext(context);
+    const dispose=await mountWithNoSavedGuide(ui.element,{context,store,capability:{available:true},request:async()=>{throw err;}});
+    ui.click('data-guide-generate');await settle();
+    assert.match(ui.nodes.get('[data-guide-error]').textContent,pattern);
+    dispose();
+  }
+});

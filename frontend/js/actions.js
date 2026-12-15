@@ -1,23 +1,25 @@
+import {mountTripExport} from './trip-export.js?v=2';
 import {api,setCsrfToken} from './api.js';
-import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,planningFormNotes} from './planning-inputs.js';
+import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summarizeCandidateWarnings,planningFormNotes} from './planning-inputs.js?v=sim-confirm-1';
 import {mountTripMap} from './maps.js?v=inline-map-20261116';
-import {createInlineMap} from './inline-map.js?v=route-links-1';
-import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=saved-ai-20261116';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=place-expand-1';
+import {createInlineMap} from './inline-map.js?v=expired-stops-1';
+import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=ai-wait-1';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=ai-compact-1';
 import {createWeatherSearch} from './weather-search.js';
 import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-20261118';
-import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=city-landmark-20261115';
+import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
 import {mountPlaceIntroduction} from './place-introduction.js?v=route-links-1';
-import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js?v=saved-place-photo-1';
-import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=place-expand-1';
+import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js?v=place-area-photo-2';
+import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=cached-photo-recheck-1';
 import {expandPlacePhoto} from './place-detail-motion.js?v=place-expand-1';
-import {mountCoverGallery} from './cover-gallery.js?v=saved-place-photo-1';
-import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML} from './render.js?v=saved-place-photo-1';
+import {mountCoverGallery} from './cover-gallery.js?v=place-area-photo-2';
+import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML} from './render.js?v=dashboard-audit-fixes-1';
 import {startLiveClock,renderLiveClock,setClockPreview} from './live-clock.js?v=aligned-clock-20261116';
-import {scheduleAt} from './schedule-clock.js?v=audit-20261118';
+import {scheduleAt} from './schedule-clock.js?v=expired-stops-1';
 import {createTimePreview,previewTime} from './time-preview.js?v=time-preview-20261116';
-import {scheduleWindow,renderScheduleWindow} from './schedule-window.js?v=route-links-1';
+import {scheduleWindow,renderScheduleWindow} from './schedule-window.js?v=expired-stops-1';
 import {futureTimeStatus,futureDefaults,shiftDate,beijingTime} from './future-schedule.js?v=future-time-20261117';
+import {mountDatePickers} from './date-picker.js?v=ios26-cal-1';
 
 const state = {user:null,capabilities:{},trips:[],trip:null,date:null,dashboard:null,simulation:null,loadId:0,heroContext:null,timePreview:null,tripLoading:false};
 const coverGallery=mountCoverGallery($('#today'));
@@ -39,6 +41,24 @@ const timelineController=createAITimeline({getContext:()=>state.user && state.tr
 function weatherAnnotation(guide){return guide && !hasWeatherData(state.dashboard?.conditions?.weather)?{...guide,weather:null,weatherAdvice:''}:guide;}
 function renderAITimelineState(update){
   const body=$('.integration-timeline');if(!body || !state.dashboard)return;
+  if(update.tickOnly && update.status==='LOADING'){
+    const panel=body.querySelector('[data-ai-loading-status="true"]');
+    if(panel){
+      const stageNode=panel.querySelector('[data-ai-stage]');
+      const elapsedNode=panel.querySelector('[data-ai-elapsed]');
+      const hintNode=panel.querySelector('[data-ai-wait-hint]');
+      const barNode=panel.querySelector('[data-ai-progressbar]');
+      const fillNode=panel.querySelector('[data-ai-progress]');
+      if(stageNode && update.message)stageNode.textContent=update.message;
+      if(elapsedNode && update.elapsedText)elapsedNode.textContent=update.elapsedText;
+      if(hintNode && update.hint)hintNode.textContent=update.hint;
+      if(barNode && Number.isFinite(update.elapsedSeconds))barNode.setAttribute('aria-valuenow',String(update.elapsedSeconds));
+      if(fillNode && Number.isFinite(update.percent))fillNode.style.width=`${update.percent}%`;
+      return;
+    }
+  }
+  const activeEl=document.activeElement;
+  const focusInFlow=!!(activeEl && (activeEl.matches?.('[data-action="ai-guide"],[data-action="ai-itinerary-regenerate"],[data-action="ai-itinerary-original"],[data-action="ai-itinerary-save"]') || body.contains(activeEl)));
   const busy=['LOADING','SAVING'].includes(update.status);
   const clockView=scheduleAt(state.dashboard);
   const result=update.result && !update.result.isProposal?{...update.result,stops:clockView.stops,legs:clockView.legs}:update.result;
@@ -46,8 +66,19 @@ function renderAITimelineState(update){
   body.innerHTML=timelineStatusHTML(update)+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner(),pending:busy}):clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
   document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{button.disabled=busy;button.textContent=busy?'正在生成攻略…':'AI攻略';});
   renderGuideWeather(document,weatherAnnotation(update.result || guideStore.get()));
+  if(update.status==='LOADING' && (focusInFlow || document.activeElement===document.body)){
+    const cancelBtn=body.querySelector('[data-action="ai-itinerary-original"]');
+    cancelBtn?.focus({preventScroll:true});
+  }else if(update.status==='ERROR' && (focusInFlow || document.activeElement===document.body)){
+    body.querySelector('[data-ai-status-panel]')?.focus({preventScroll:true});
+  }
 }
-function returnOriginalTimeline(){timelineController.invalidate();renderAITimelineState({status:'IDLE',result:null});}
+function returnOriginalTimeline(){
+  timelineController.invalidate();
+  document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{delete button.dataset.pending;button.removeAttribute('aria-busy');});
+  renderAITimelineState({status:'IDLE',result:null});
+  document.querySelector('[data-action="ai-guide"]')?.focus({preventScroll:true});
+}
 async function copyAITimeline(){
   const result=timelineController.getResult();if(!result)return;
   const text=itineraryToText(weatherAnnotation(result));
@@ -231,7 +262,9 @@ function dialog(title,content,bind) {
   element.classList.remove('map-dialog','place-detail-dialog');
   element.innerHTML = `<div class="dialog-head"><h2 id="dialogTitle">${e(title)}</h2><button type="button" class="dialog-close" data-close aria-label="关闭窗口">×</button></div><div class="dialog-error" role="alert" hidden></div><div class="dialog-content">${content}</div>`;
   if (!element.open) element.showModal();
-  const cleanup=bind?.(element);if(typeof cleanup==='function')dialogDisposer=cleanup;
+  const cleanup=bind?.(element);
+  const cleanupPickers=mountDatePickers(element);
+  dialogDisposer=()=>{cleanup?.();cleanupPickers?.();};
   requestAnimationFrame(() => element.querySelector('[autofocus],input,select,textarea,button')?.focus());
   return element;
 }
@@ -343,7 +376,8 @@ function authDialog(mode='login') {
   });
 }
 function accountDialog() {
-  dialog('当前账户',`<p>${e(state.user.displayName || state.user.username)}（${e(state.user.username)}）</p><p>行程按账户私有保存。</p><button type="button" class="danger-btn" id="logoutBtn">退出登录</button>`,el=>el.querySelector('#logoutBtn').addEventListener('click',()=>pending(el,async()=>{
+  const adminLink=state.user.isAdmin?'<a class="txt-btn" href="/admin/users">账号管理</a>':'';
+  dialog('当前账户',`<p>${e(state.user.displayName || state.user.username)}（${e(state.user.username)}）</p><p>行程按账户私有保存。</p><div class="dialog-actions">${adminLink}<button type="button" class="danger-btn" id="logoutBtn">退出登录</button></div>`,el=>el.querySelector('#logoutBtn').addEventListener('click',()=>pending(el,async()=>{
     timePreview.reset();invalidateHeroImage();++state.loadId;
     await api('/auth/logout',{method:'POST'});setCsrfToken('');state.user=null;state.trip=null;state.dashboard=null;state.simulation=null;weatherSearch.invalidate();timelineController.invalidate({clearCache:true});guideStore.clear();++state.loadId;
     closeDialog();renderShell(null,state.capabilities);renderEmpty('请登录、注册或明确选择进入演示。');authDialog();
@@ -429,12 +463,12 @@ function stopDialog(id) {
   }));
 }
 function progressDialog(action,id) {
-  if(action==='start' && !requireValidTime())return;
-  if(!requireTrip())return;
+  if(!requireValidTime())return;
   const stop=stopById(id);if(!stop)return;
   const current=stop.status==='IN_PROGRESS';
   const title=action==='skip'?(current?'结束当前项并保留实际记录':'确认跳过节点'):action==='complete'?'确认完成当前项':'开始此项';
   dialog(title,`<p><b>${e(stop.title)}</b></p><p>${action==='skip'?(current?'这会记录实际结束时间及终止原因，保留已发生的游览历史。':'这会将此项标记为已跳过。'):action==='complete'?'完成时间以服务器当前时间为准。':'这会记录实际开始时间。'}未来节点不会自动重新编排。</p><form>${action==='skip'?'<label>原因<textarea name="note" required maxlength="1000" rows="3"></textarea></label>':field('备注（可选）','note','','text','maxlength="1000"')}<button type="submit" class="primary-btn" ${!editable()?'disabled':''}>${e(title)}</button></form>`,el=>formSubmit(el,async data=>{
+    if(scheduleWindow(displayedDashboard()).expired)throw new Error('已超过预设行程时间，请先重新设置时间。');
     await api(`${path()}/stops/${enc(id)}/${action}`,{method:'POST',body:{...expected(),note:data.get('note'),...(action==='skip' && current?{confirmEndCurrent:true}:{})}});
     await refresh();closeDialog();notify('实际进度已记录。');
   }));
@@ -473,19 +507,29 @@ function showSimulation(result) {
   const candidates=result.candidates || [];
   dialog('调整预览与对比',`<p class="mode-note">规则模式 · 预览不会修改正式行程</p>${result.questions?.length?`<ul>${messages(result.questions)}</ul>`:''}${result.conflicts?.length?`<div class="conflicts"><b>冲突</b><ul>${messages(result.conflicts)}</ul></div>`:''}${!candidates.length?'<p>暂无可采纳方案，请修改条件后重新推演。</p>':''}<div class="candidate-grid">${candidates.map(candidate=>{
     const originalWarnings=candidate.warnings || [],warnings=planningWarnings(originalWarnings),conflicts=candidate.conflicts || [];
-    const hiddenConsent=candidate.feasibility==='CONDITIONAL' && originalWarnings.some(warning=>!warnings.some(visible=>visible.code===warning.code));
+    const needsConfirm=candidate.feasibility==='CONDITIONAL' && originalWarnings.length>0;
     const adoptable=result.status==='READY' && candidate.feasibility!=='INFEASIBLE' && !conflicts.length;
-    return `<section class="candidate"><h3>${e(candidate.label)}</h3><p><b>${({FEASIBLE:'可行',CONDITIONAL:'有条件可行，需核实警告',INFEASIBLE:'不可行'})[candidate.feasibility] || e(candidate.feasibility)}</b></p><p>${e(candidate.explanation || '')}</p><div class="candidate-metrics"><span>步行 ${distance(candidate.metrics?.walkMeters)}</span><span>结束 ${time(candidate.metrics?.finishAt)}</span><span>余量 ${candidate.metrics?.slackMinutes ?? '待核实'} min</span></div><h4>变更</h4><ul>${candidate.diff?.length?candidate.diff.map(diff=>`<li><b>${e(diff.title || diff.type)}</b> ${e(diff.description)}</li>`).join(''):'<li>没有节点变更</li>'}</ul><details><summary>预览完整时间表</summary><ol>${(candidate.day?.stops || []).map(stop=>`<li>${time(stop.plannedStartAt)}–${time(stop.forecastEndAt || stop.plannedEndAt)} ${e(stop.title)} · ${statusName(stop.status)}</li>`).join('')}</ol></details>${conflicts.length?`<div class="conflicts"><b>冲突</b><ul>${messages(conflicts)}</ul></div>`:''}${warnings.length?`<div class="candidate-warnings"><b>请核实</b>${warnings.map(w=>`<label class="check"><input type="checkbox" data-warning="${e(w.code)}" data-candidate="${e(candidate.id)}">${e(planningWarningMessage(w))}</label>`).join('')}</div>`:''}${hiddenConsent?`<label class="check"><input type="checkbox" data-plan-confirm data-candidate="${e(candidate.id)}">确认采用此行程安排</label>`:''}<button type="button" class="primary-btn" data-apply="${e(candidate.id)}" ${!adoptable || !owner()?'disabled':''}>${owner()?'采纳此方案':'仅所有者可采纳'}</button></section>`;
-  }).join('')}</div>`,el=>el.querySelectorAll('[data-apply]').forEach(btn=>btn.addEventListener('click',()=>pending(el,async()=>{
-    const candidate=candidates.find(c=>c.id===btn.dataset.apply);
-    const visible=planningWarnings(candidate.warnings || []);
-    const selected=[...el.querySelectorAll('input[data-warning]:checked')].filter(input=>input.dataset.candidate===candidate.id).map(input=>input.dataset.warning);
-    const confirmPlan=[...el.querySelectorAll('input[data-plan-confirm]:checked')].some(input=>input.dataset.candidate===candidate.id);
-    const checked=acknowledgedPlanWarnings(candidate.warnings || [],visible,selected,confirmPlan);
-    if(candidate.feasibility==='CONDITIONAL' && (candidate.warnings || []).some(w=>!checked.includes(w.code)))throw new Error('请先阅读并逐项确认该方案的警告。');
-    await api(`${path()}/simulations/${enc(result.id)}/apply`,{method:'POST',body:{candidateId:candidate.id,expectedVersion:result.baseTripVersion,acknowledgedWarnings:checked}});
-    await refresh();closeDialog();notify('方案已采纳，正式行程已更新。');
-  }))));
+    const grouped=summarizeCandidateWarnings(warnings,planningWarningMessage);
+    const warningsHTML=grouped.summary.length?`<div class="candidate-warnings"><b>请核实</b><ul>${grouped.summary.map(text=>`<li>${e(text)}</li>`).join('')}</ul>${grouped.details.length?`<details class="warning-details"><summary>查看全部 ${grouped.details.length} 条核实明细</summary><ul>${grouped.details.map(text=>`<li>${e(text)}</li>`).join('')}</ul></details>`:''}</div>`:'';
+    const confirmHTML=needsConfirm && adoptable && owner()?`<label class="check candidate-confirm"><input type="checkbox" data-plan-confirm data-candidate="${e(candidate.id)}">我已阅读上述待核实提醒，确认采纳此方案</label>`:'';
+    return `<section class="candidate"><h3>${e(candidate.label)}</h3><p><b>${({FEASIBLE:'可行',CONDITIONAL:'有条件可行，需核实警告',INFEASIBLE:'不可行'})[candidate.feasibility] || e(candidate.feasibility)}</b></p><p>${e(candidate.explanation || '')}</p><div class="candidate-metrics"><span>步行 ${distance(candidate.metrics?.walkMeters)}</span><span>结束 ${time(candidate.metrics?.finishAt)}</span><span>余量 ${candidate.metrics?.slackMinutes ?? '待核实'} min</span></div><h4>变更</h4><ul>${candidate.diff?.length?candidate.diff.map(diff=>`<li><b>${e(diff.title || diff.type)}</b> ${e(diff.description)}</li>`).join(''):'<li>没有节点变更</li>'}</ul><details><summary>预览完整时间表</summary><ol>${(candidate.day?.stops || []).map(stop=>`<li>${time(stop.plannedStartAt)}–${time(stop.forecastEndAt || stop.plannedEndAt)} ${e(stop.title)} · ${statusName(stop.status)}</li>`).join('')}</ol></details>${conflicts.length?`<div class="conflicts"><b>冲突</b><ul>${messages(conflicts)}</ul></div>`:''}${warningsHTML}${confirmHTML}<button type="button" class="primary-btn" data-apply="${e(candidate.id)}" ${!adoptable || !owner() || needsConfirm?'disabled':''}>${owner()?'采纳此方案':'仅所有者可采纳'}</button></section>`;
+  }).join('')}</div>`,el=>{
+    el.querySelectorAll('input[data-plan-confirm]').forEach(input=>input.addEventListener('change',()=>{
+      const btn=el.querySelector(`[data-apply="${CSS.escape(input.dataset.candidate)}"]`);
+      if(btn)btn.disabled=!input.checked;
+    }));
+    el.querySelectorAll('[data-apply]').forEach(btn=>btn.addEventListener('click',()=>pending(el,async()=>{
+      const candidate=candidates.find(c=>c.id===btn.dataset.apply);
+      const original=candidate.warnings || [];
+      const visible=planningWarnings(original);
+      const needsConfirm=candidate.feasibility==='CONDITIONAL' && original.length>0;
+      const confirmPlan=[...el.querySelectorAll('input[data-plan-confirm]:checked')].some(input=>input.dataset.candidate===candidate.id);
+      if(needsConfirm && !confirmPlan)throw new Error('请先勾选确认已阅读上述待核实提醒。');
+      const checked=confirmPlan?acknowledgedPlanWarnings(original,visible,visible.map(w=>w.code),true):[];
+      await api(`${path()}/simulations/${enc(result.id)}/apply`,{method:'POST',body:{candidateId:candidate.id,expectedVersion:result.baseTripVersion,acknowledgedWarnings:checked}});
+      await refresh();closeDialog();notify('方案已采纳，正式行程已更新。');
+    })));
+  });
 }
 
 async function navigationDialog() {
@@ -529,7 +573,7 @@ function placeDetailsDialog(id,scope='itinerary',trigger){
   const start=time(stop.plannedStartAt),end=time(stop.forecastEndAt || stop.plannedEndAt);
   const overlay=`<div class="place-detail-caption"><div class="place-detail-city">${e(city)}${scope==='proposal'?' · 行程建议':scope==='simulation'?' · 时间模拟':''}</div><h2 data-place-title>${e(stop.title)}</h2><div class="place-detail-time" aria-label="计划时间">${start} – ${end}</div><button type="button" class="place-detail-more" data-place-more>查看攻略 <span aria-hidden="true">↓</span></button></div>`;
   dialog(stop.title,`
-    ${placePhotoHTML(photo,{detail:true,overlay,lookupId:scope!=='proposal' && !photo && canFindPlacePhoto(stop)?stop.id:null})}
+    ${placePhotoHTML(photo,{detail:true,overlay,lookupId:scope!=='proposal' && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
     <div class="place-detail-body">
       ${address?`<p class="place-detail-address">${e(address)}</p>`:''}
       <section class="place-discovery"><h3 tabindex="-1">在其他平台看看</h3><p>搜索「${e(platform.query)}」。部分平台可能需要登录或在 App 打开。</p><div class="place-platforms">${platformCards}</div></section>
@@ -565,15 +609,20 @@ function placeDetailsDialog(id,scope='itinerary',trigger){
     return ()=>{introductionDialogActive=false;cancelFlight?.();dispose?.();};
   });
 }
-async function exportDialog() {
-  const result=await api(`${path()}/export`);
-  dialog('导出行程文字',`<label>行程文字<textarea rows="18" readonly>${e(result.text)}</textarea></label><p>可选择并复制以上内容。</p>`);
+function exportDialog() {
+  if(state.tripLoading)return notify('正在载入行程，请稍后再导出。');
+  const trip=state.trip,date=state.date;
+  const content=`<label>导出范围<select autofocus data-export-scope>${date?`<option value="day">当前日期 · ${e(date)}</option>`:''}<option value="all">整趟行程</option></select></label>
+    <label>行程文字<textarea data-export-preview rows="12" readonly></textarea></label>
+    <div class="dialog-actions"><button class="primary-btn" type="button" data-export-copy>一键复制</button></div>
+    <p data-export-status role="status" aria-live="polite"></p>`;
+  dialog('导出行程文字',content,element=>mountTripExport(element,trip,date));
 }
 
 const actions={
   'route-timeline-stop':revealTimelineStop,'route-map-stop':revealMapStop,
   'inline-map-retry':()=>loadInlineMap(),
-  'time-settings':()=>timeSettingsDialog(),'reset-time':()=>timeSettingsDialog({expired:true}),'time-live':()=>timePreview.reset(),'time-weather':()=>state.timePreview?.at && timePreview.run(state.timePreview.displayAt || state.timePreview.at),
+  'time-settings':()=>timeSettingsDialog({mode:'preview',expired:scheduleWindow(displayedDashboard()).expired}),'reset-time':()=>timeSettingsDialog({expired:true}),'time-live':()=>timePreview.reset(),'time-weather':()=>state.timePreview?.at && timePreview.run(state.timePreview.displayAt || state.timePreview.at),
   'place-details':(id,element)=>placeDetailsDialog(id,element.dataset.placeScope,element),
   'hero-image-refresh':()=>{coverGallery.showCity();return heroImage.refresh();},'hero-image-restore':()=>{coverGallery.showCity();heroImage.restore();},
   auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),preferences:()=>preferencesDialog(),
@@ -588,10 +637,16 @@ document.addEventListener('click',event=>{
   if(state.timePreview && !['time-settings','reset-time','time-live','time-weather','trips','trip-trash','dates','account','auth','hero-image-refresh','hero-image-restore','amap','map','inline-map-retry','route-timeline-stop','route-map-stop','place-details'].includes(element.dataset.action))return notify('当前为时间模拟，点击“返回实时”后可操作正式行程。');
   pending(element,()=>action(element.dataset.id,element));
 });
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape' && timelineController.isPending() && !document.querySelector('dialog[open]')){
+    event.preventDefault();
+    returnOriginalTimeline();
+  }
+});
 document.addEventListener('error',event=>{
-  const photo=event.target;if(!photo.matches?.('[data-place-photo]'))return;
+  const photo=event.target;if(!photo.matches?.('[data-place-photo]') || !photo.isConnected || photo.closest('[data-photo-lookup]'))return;
   photo.hidden=true;
-  photo.nextElementSibling.hidden=false;
+  if(photo.nextElementSibling)photo.nextElementSibling.hidden=false;
   const credit=photo.closest('figure')?.querySelector('figcaption');
   if(credit)credit.hidden=true;
 },true);

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired,waitingStage,failureDetails} from './ai-timeline.js';
 const context={accountId:'owner',tripId:'t1',date:'2026-11-15',version:2,loadEpoch:1};
 const stop=(id,extra={})=>({id,title:`地点${id}`,kind:'ATTRACTION',status:'PLANNED',sourceType:'AI',plannedStartAt:'2026-11-15T01:00:00Z',plannedEndAt:'2026-11-15T02:00:00Z',durationMinutes:60,minDurationMinutes:30,paidCents:0,estimatedCostCents:null,place:{name:`地点${id}`},...extra});
 const proposal=(extra={})=>({tripId:'t1',date:'2026-11-15',baseVersion:2,isProposal:true,proposalId:'proposal-a',provider:'DEEPSEEK',model:'fixture',summary:'今日建议',stops:[stop('a'),stop('b')],legs:[{fromStopId:'a',toStopId:'b',mode:'WALK',durationMinutes:null,distanceMeters:null,bufferMinutes:30}],timeline:[{stopId:'a',advice:'<img src=x>'}],weather:null,...extra});
@@ -122,4 +122,120 @@ test('timeline memory getters and reuse expire weather without generation or cle
     const restored=controller.getResult();assert.equal(restored.weather,null);assert.equal(restored.weatherAdvice,'');assert.equal(restored.weatherInvalidated,true);assert.equal(restored.stops.length,2);assert.equal(calls,1);assert.equal(weatherUpdates.length,1);assert.notEqual(weatherUpdates[0],null);
     if(read==='run'){assert.equal(updates.at(-1).result.cached,true);assert.match(timelineResultHTML(restored),/已保存的攻略/);}
   }
+});
+
+test('waiting status progresses across stages, stops immediately on cancel, and rejects late responses',async()=>{
+  assert.equal(waitingStage(0,60).stageIndex,1);
+  assert.equal(waitingStage(8,60).stageIndex,2);
+  assert.equal(waitingStage(25,60).stageIndex,3);
+  assert.match(waitingStage(45,60).hint,/60 秒/);
+
+  let fakeNow=1000,finish,signal;
+  const updates=[];
+  const controller=createAITimeline({
+    getContext:()=>context,
+    request:(_path,options)=>{signal=options.signal;return new Promise(resolve=>{finish=resolve;});},
+    onChange:update=>updates.push(update),
+    tickMs:15,maxWaitSeconds:60,now:()=>fakeNow,
+  });
+  const pending=controller.run();
+  assert.equal(updates[0].status,'LOADING');
+  assert.equal(updates[0].stageIndex,1);
+  assert.match(timelineStatusHTML(updates[0]),/data-ai-loading-status="true"/);
+  assert.match(timelineStatusHTML(updates[0]),/取消并返回原行程/);
+
+  fakeNow+=10_000;
+  await new Promise(resolve=>setTimeout(resolve,40));
+  const tickUpdate=updates.find(u=>u.tickOnly && u.stageIndex===2);
+  assert.ok(tickUpdate,'expected progressive stage 2 tick update');
+  assert.match(tickUpdate.elapsedText,/已等待 10 秒 \/ 上限 60 秒/);
+
+  controller.invalidate();
+  assert.equal(signal.aborted,true);
+  const countAfterCancel=updates.length;
+  fakeNow+=20_000;
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(updates.length,countAfterCancel,'no timer ticks may fire after cancel');
+
+  finish(proposal());
+  assert.equal(await pending,false);
+  assert.equal(controller.getResult(),null);
+  assert.equal(updates.some(u=>u.status==='READY'),false);
+});
+
+test('timeout and incomplete output produce distinct user-facing errors and status badges',async()=>{
+  const timeoutErr=Object.assign(new Error('AI 攻略生成超时（已达总等待上限），原有行程未变化，请稍后重试。'),{status:504,code:'DEEPSEEK_TIMEOUT'});
+  const incompleteErr=Object.assign(new Error('AI 输出不完整（内容被截断或未闭合），原有行程未变化，请重新生成。'),{status:502,code:'AI_ITINERARY_INVALID'});
+
+  assert.equal(failureDetails(timeoutErr).kind,'TIMEOUT');
+  assert.equal(failureDetails(incompleteErr).kind,'INCOMPLETE');
+
+  for(const [err,kind,titlePattern,msgPattern] of [
+    [timeoutErr,'TIMEOUT',/生成超时/,/超时/],
+    [incompleteErr,'INCOMPLETE',/输出不完整/,/输出不完整/],
+  ]){
+    const updates=[];
+    const controller=createAITimeline({
+      getContext:()=>context,
+      request:async()=>{throw err;},
+      onChange:update=>updates.push(update),
+      tickMs:0,
+    });
+    assert.equal(await controller.run(),false);
+    const last=updates.at(-1);
+    assert.equal(last.status,'ERROR');
+    assert.equal(last.errorKind,kind);
+    const html=timelineStatusHTML(last);
+    assert.match(html,new RegExp(`data-ai-error-kind="${kind}"`));
+    assert.match(html,titlePattern);
+    assert.match(html,msgPattern);
+    assert.match(html,/重试生成/);
+    assert.match(html,/返回原行程/);
+  }
+});
+
+test('immediate retry after cancel sends supersede and ignores any late response from the cancelled request',async()=>{
+  const requests=[],resolvers=[],updates=[];
+  const controller=createAITimeline({
+    getContext:()=>context,
+    request:(path,options)=>{
+      requests.push({path,options});
+      return new Promise(resolve=>{resolvers.push(resolve);});
+    },
+    onChange:update=>updates.push(update),
+    tickMs:0,
+  });
+  const first=controller.run();
+  assert.deepEqual(requests[0].options.body,{expectedVersion:2});
+  controller.invalidate();
+  assert.equal(requests[0].options.signal.aborted,true);
+
+  const second=controller.run();
+  assert.deepEqual(requests[1].options.body,{expectedVersion:2,supersede:true});
+  resolvers[1](proposal({proposalId:'proposal-fresh',summary:'FRESH_RETRY_RESULT'}));
+  assert.equal(await second,true);
+  assert.equal(controller.getResult().summary,'FRESH_RETRY_RESULT');
+
+  // Late response from cancelled first request must never overwrite the fresh retry result.
+  resolvers[0](proposal({proposalId:'proposal-old',summary:'OLD_CANCELLED_RESULT'}));
+  assert.equal(await first,false);
+  assert.equal(controller.getResult().summary,'FRESH_RETRY_RESULT');
+  assert.equal(updates.some(u=>u.result?.summary==='OLD_CANCELLED_RESULT'),false);
+});
+
+test('saved or non-proposal guides render as a compact collapsed summary bar while unsaved proposals stay expanded',()=>{
+  const saved=timelineResultHTML(proposal({isProposal:false,proposalId:null,cached:true,summary:'西湖环湖一日路线',generatedAt:'2026-12-06T13:05:55+00:00'}),{trip:{dataMode:'LIVE'},canSave:true});
+  assert.match(saved,/<details class="ai-timeline-summary ai-timeline-compact" data-ai-saved-summary>/);
+  assert.doesNotMatch(saved,/<details[^>]*\bopen\b/);
+  assert.match(saved,/展开攻略/);
+  assert.match(saved,/已保存的攻略/);
+  assert.match(saved,/西湖环湖一日路线/);
+  assert.match(saved,/复制攻略/);
+  assert.match(saved,/重新生成/);
+  assert.match(saved,/隐藏攻略/);
+
+  const draft=timelineResultHTML(proposal({isProposal:true,proposalId:'p1',summary:'未保存草稿'}),{trip:{dataMode:'LIVE'},canSave:true});
+  assert.match(draft,/<section class="ai-timeline-summary">/);
+  assert.doesNotMatch(draft,/data-ai-saved-summary/);
+  assert.match(draft,/保存到今日行程/);
 });

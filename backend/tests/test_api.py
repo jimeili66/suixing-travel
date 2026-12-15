@@ -39,6 +39,59 @@ def test_health_and_private_access(client):
     assert client.get('/api/trips').status_code == 401
 
 
+def test_only_configured_admin_can_list_registered_accounts(tmp_path, monkeypatch):
+    database_url = f'sqlite:///{tmp_path / "accounts.sqlite3"}'
+
+    def new_app():
+        return create_app(database_url=database_url, data_dir=tmp_path,
+                          uploads_dir=tmp_path / 'uploads', demo_enabled=True)
+
+    def register(client, name, display_name):
+        response = client.post('/api/auth/register', json={
+            'username': name, 'displayName': display_name, 'password': 'Travelpass123!',
+        })
+        assert response.status_code == 200
+        return response.json()['data']
+
+    monkeypatch.setenv('ADMIN_USER_IDS', '')
+    with TestClient(new_app()) as client:
+        admin = register(client, 'admin-sample', '管理员')
+        assert admin['isAdmin'] is False
+        assert client.get('/api/admin/users').status_code == 403
+        regular = register(client, 'visitor-sample', '新游客')
+        demo_user = demo(client)
+
+    monkeypatch.setenv('ADMIN_USER_IDS', f'{admin["id"]},{demo_user["id"]}')
+    with TestClient(new_app()) as client:
+        assert client.get('/admin/users').status_code == 200
+        assert client.get('/api/admin/users').status_code == 401
+        assert demo(client)['isAdmin'] is False
+        assert client.get('/api/admin/users').status_code == 403
+        for user, allowed in ((regular, False), (admin, True)):
+            response = client.post('/api/auth/login', json={
+                'username': user['username'], 'password': 'Travelpass123!',
+            })
+            assert response.json()['data']['isAdmin'] is allowed
+            assert client.get('/api/auth/me').json()['data']['isAdmin'] is allowed
+            assert client.get('/api/admin/users').status_code == (200 if allowed else 403)
+
+        response = client.get('/api/admin/users', params={'pageSize': 1})
+        assert response.headers['cache-control'] == 'no-store'
+        listing = response.json()['data']
+        assert listing['total'] == 2
+        assert len(listing['users']) == 1
+        other_page = client.get('/api/admin/users', params={'pageSize': 1, 'page': 2}).json()['data']
+        assert {listing['users'][0]['username'], other_page['users'][0]['username']} == {
+            'admin-sample', 'visitor-sample',
+        }
+        filtered = client.get('/api/admin/users', params={'q': '新游客'}).json()['data']
+        assert filtered['total'] == 1
+        assert filtered['users'][0]['username'] == 'visitor-sample'
+        assert set(filtered['users'][0]) == {'username', 'displayName', 'createdAt'}
+        assert client.get('/api/admin/users', params={'q': '%'}).json()['data']['total'] == 0
+        assert client.get('/api/admin/users', params={'pageSize': 101}).status_code == 422
+
+
 def test_auth_cookie_csrf_and_logout(client):
     user = demo(client)
     assert client.get('/api/auth/me').json()['data']['id'] == user['id']
@@ -104,6 +157,35 @@ def test_dashboard_includes_cached_photos_and_reuses_the_local_file(client, tmp_
     assert client.get(photo_path, headers={'If-None-Match': image.headers['etag']}).status_code == 304
     demo(client, 'other')
     assert client.get(photo_path, headers={'If-None-Match': image.headers['etag']}).status_code == 404
+
+
+def test_photo_recheck_repairs_a_bad_file_and_preserves_a_valid_cache_hit(client, tmp_path, monkeypatch):
+    from backend.app.place_photos import PlacePhotos
+
+    trip = own_trip(client)
+    stop = trip['days'][2]['stops'][0]
+    cache = PlacePhotos(tmp_path / 'place-photos')
+    photo = cache._save(trip['city'], stop, {'status': 'AVAILABLE'}, b'original file')
+    image_id = photo['imageId']
+    calls = []
+
+    def search(service, city, stop, _region, _names, *, recheck, try_fallback):
+        calls.append(recheck)
+        return service._save(city, stop, {'status': 'AVAILABLE'}, b'repaired file')
+
+    monkeypatch.setattr(PlacePhotos, '_search', search)
+    path = f'/api/trips/{trip["id"]}/stops/{stop["id"]}/photo'
+    query = {'recheck': 'true', 'failedImageId': image_id}
+    assert client.get(path, params=query).json()['data']['imageId'] == image_id
+    assert calls == []
+    cache.image(trip['city'], stop, image_id).write_bytes(b'corrupt file')
+    repaired = client.get(path, params=query).json()['data']
+    assert repaired['imageId'] != image_id
+    assert client.get(repaired['src']).content == b'repaired file'
+    assert client.get(path, params=query).json()['data'] == repaired
+    assert calls == [True]
+    demo(client, 'other')
+    assert client.get(path, params=query).status_code == 404
 
 
 def test_trip_trash_preserves_days_and_hides_deleted_trips_until_restored(client):

@@ -3,14 +3,23 @@ import assert from 'node:assert/strict';
 import * as render from './render.js';
 const {escapeHTML,money,distance,time,heroFigures,conditionTimestamp,durationLabel,weatherView,safeWeatherSourceURL}=render;
 
-test('an already saved place photo appears on the first render without starting a new lookup',()=>{
-  const photo={src:'/api/trips/a/stops/b/photo/c',label:'测试景点',author:'作者',
+test('a saved photo renders immediately and is marked for retries only on load failure',()=>{
+  const imageId='c'.repeat(64);
+  const photo={src:`/api/trips/a/stops/b/photo/${imageId}`,imageId,label:'测试景点',author:'作者',
     sourceUrl:'https://commons.wikimedia.org/wiki/File:Test.jpg',licenseUrl:'https://creativecommons.org/licenses/by/2.0/',license:'CC BY 2.0'};
   const stop={id:'b',title:'测试景点',kind:'ATTRACTION',status:'PLANNED',photo};
   const saved=render.timelineCardsHTML([stop],[],{city:'杭州'});
-  assert.match(saved,/<img data-place-photo src="\/api\/trips\/a\/stops\/b\/photo\/c"/);
-  assert.doesNotMatch(saved,/data-photo-lookup/);
+  assert.match(saved,/<img data-place-photo src="\/api\/trips\/a\/stops\/b\/photo\/c{64}"/);
+  assert.match(saved,/data-photo-lookup="b" data-photo-existing="true" data-photo-image-id="c{64}"/);
   assert.match(render.timelineCardsHTML([{...stop,photo:undefined}],[],{city:'杭州'}),/data-photo-lookup="b"/);
+});
+
+test('an expired card hides visit progress controls while keeping itinerary editing available',()=>{
+  const stop={id:'old',title:'历史节点',status:'COMPLETED',recordedStatus:'IN_PROGRESS',clockAligned:true,scheduleExpired:true};
+  const html=render.timelineCardsHTML([stop],[],{});
+  assert.match(html,/时间待重设/);
+  for(const action of ['complete','delay','skip'])assert.match(html,new RegExp(`data-action="${action}" data-id="old" data-visit-control hidden`));
+  assert.match(html,/data-action="edit-stop" data-id="old"/);
 });
 
 test('travel rows show real durations and clock times for formal and AI cards',()=>{

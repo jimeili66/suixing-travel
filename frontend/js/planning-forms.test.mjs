@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,planningFormNotes} from './planning-inputs.js';
+import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summarizeCandidateWarnings,planningFormNotes} from './planning-inputs.js';
 const form=values=>{const data=new FormData();for(const [key,value] of Object.entries(values))for(const item of Array.isArray(value)?value:[value])data.append(key,item);return data;};
 const fields={title:'茶园散步',kind:'ATTRACTION',start:'2026-11-15T09:00',end:'2026-11-15T10:30',minDurationMinutes:'20',placeName:'茶园',address:'步道入口',lat:'',lon:'',coordSystem:'GCJ02',indoor:'false',deadline:'',notes:'和朋友约在付款柜台旁见面'};
 const options={date:'2026-11-15',arrivalBufferMinutes:15};
@@ -46,4 +46,20 @@ test('only the exact seeded disclaimer is hidden in the editor and retained on u
   assert.equal(planningFormNotes({notes:fields.notes}),fields.notes);
   assert.equal(buildStopChanges(form({...fields,notes:''}),{...options,stop:{notes:fields.notes}}).notes,'');
   assert.equal(planningFormNotes({notes:`我的备注：${seeded}`} ),`我的备注：${seeded}`);
+});
+test('candidate warnings collapse repetitive opening-hours and route entries into concise summary lines with expandable details',()=>{
+  const many=[
+    {code:'UNKNOWN_OPENING_HOURS',message:'A营业/场次时间待确认。'},
+    {code:'UNKNOWN_ROUTE',message:'A至B的路线待核实。'},
+    {code:'UNKNOWN_OPENING_HOURS',message:'B营业/场次时间待确认。'},
+    {code:'UNKNOWN_ROUTE',message:'B至C的路线待核实。'},
+    {code:'USER_REPORTED_RAIN',message:'降雨来自用户报告。'},
+  ];
+  const grouped=summarizeCandidateWarnings(many);
+  assert.deepEqual(grouped.summary,['2 个站点的营业 / 开放时间待核实。','2 段站间路线与交通时长待核实。','降雨来自用户报告。']);
+  assert.equal(grouped.details.length,5);
+
+  const few=summarizeCandidateWarnings(many.slice(0,2));
+  assert.deepEqual(few.summary,['A营业/场次时间待确认。','A至B的路线待核实。']);
+  assert.deepEqual(few.details,[]);
 });

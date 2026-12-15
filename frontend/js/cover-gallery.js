@@ -1,4 +1,4 @@
-import {photoForPlace} from './place-media.js?v=saved-place-photo-1';
+import {photoForPlace} from './place-media.js?v=place-area-photo-2';
 
 export function coverWheelTarget(wheel,strip){
   const {deltaY,deltaX=0,deltaMode=0,ctrlKey,shiftKey}=wheel;

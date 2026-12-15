@@ -77,6 +77,19 @@ def test_actual_search_source_produces_local_validated_photo_and_cached_metadata
     assert HeroImageSearch(tmp_path).cached('杭州')['imageId'] == result['imageId']
 
 
+def test_legacy_landmark_caption_uses_the_photo_source_name_without_redownloading(tmp_path, monkeypatch):
+    service = HeroImageSearch(tmp_path)
+    monkeypatch.setattr(service, '_download_baike_item', lambda *_: (b'test image', 1600, 900))
+    result, photo = service._try_landmark_list(None, ['断桥'], '杭州', '杭州')
+    assert result['subject'] == '断桥实景'
+    old = {**result, 'subject': '断桥 · 杭州雷峰塔与西湖全景远景'}
+    service._store('杭州', old, photo, destination='杭州')
+    saved = service.cached('杭州', '杭州')
+    assert saved['subject'] == '断桥实景'
+    assert saved['imageId'] == old['imageId']
+    assert service.image_path('杭州', saved['imageId'], '杭州').read_bytes() == photo
+
+
 def test_destination_cache_does_not_reuse_city_or_other_attraction_and_searches_exact_place(tmp_path):
     calls=[]
     service=HeroImageSearch(tmp_path, transport=transport_for(calls=calls))

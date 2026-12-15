@@ -56,3 +56,15 @@ test('real past dates stay finished when the clock passes midnight',()=>{
   assert.equal(view.current,null);assert.equal(view.next,null);
   assert.equal(view.clockReference.mode,'PAST');assert.ok(view.stops.every(stop=>stop.status==='COMPLETED'));
 });
+
+test('an expired demo uses the real date for timeline and map status',()=>{
+  const data=dashboard();data.day.endAt='2026-11-13T21:30:00+08:00';
+  const view=module.scheduleAt(data,Date.parse('2026-12-07T14:15:00+08:00'));
+  assert.equal(view.current,null);
+  assert.equal(view.next,null);
+  assert.equal(view.clockReference.phase,'FINISHED');
+  const oldActive=view.stops.find(stop=>stop.id==='silk');
+  assert.equal(oldActive.recordedStatus,'IN_PROGRESS');
+  assert.equal(oldActive.status,'COMPLETED');
+  assert.equal(module.scheduleStatus(oldActive),'时间待重设');
+});

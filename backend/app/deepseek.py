@@ -5,6 +5,9 @@ import json
 import ipaddress
 import os
 import re
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -15,11 +18,59 @@ from .database import ROOT, utcnow
 from .schemas import Strict
 from .planner import effective_now
 
+TOTAL_GENERATION_TIMEOUT_SECONDS = 60.0
+_GENERATION_DEADLINE: ContextVar[float | None] = ContextVar('suixing_ai_deadline', default=None)
+_GENERATION_CANCEL: ContextVar[object | None] = ContextVar('suixing_ai_cancel', default=None)
+
 
 class GuideError(Exception):
     def __init__(self, status, code, message):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+class GenerationCancelled(GuideError):
+    def __init__(self, message='已取消本次生成。'):
+        super().__init__(499, 'AI_GENERATION_CANCELLED', message)
+
+
+class IncompleteModelOutput(ValueError):
+    """Raised when the model response is truncated or not complete JSON."""
+
+
+def is_generation_cancelled() -> bool:
+    event = _GENERATION_CANCEL.get()
+    return bool(event is not None and event.is_set())
+
+
+@contextmanager
+def generation_deadline(seconds: float, cancel_event=None):
+    deadline = time.monotonic() + max(0.05, float(seconds))
+    token = _GENERATION_DEADLINE.set(deadline)
+    cancel_token = _GENERATION_CANCEL.set(cancel_event)
+    try:
+        yield deadline
+    finally:
+        _GENERATION_CANCEL.reset(cancel_token)
+        _GENERATION_DEADLINE.reset(token)
+
+
+def active_deadline(total_timeout: float | None = None) -> float:
+    parent = _GENERATION_DEADLINE.get()
+    if total_timeout is not None:
+        own = time.monotonic() + max(0.05, float(total_timeout))
+        return min(parent, own) if parent is not None else own
+    if parent is not None:
+        return parent
+    return time.monotonic() + TOTAL_GENERATION_TIMEOUT_SECONDS
+
+
+def weather_budget(default: float = 40.0) -> tuple[float, bool]:
+    parent = _GENERATION_DEADLINE.get()
+    if parent is None:
+        return default, False
+    remaining = parent - time.monotonic()
+    return min(15.0, max(0.05, remaining * 0.35)) if remaining > 0 else 0.0, True
 
 
 def settings(web=False):
@@ -111,7 +162,7 @@ stops 最多60项，仅使用资料中的ID，每个ID最多一次；tips和warn
 保持简洁可执行：summary约150至250字，weatherAdvice约100至200字，每站advice约40至100字，tips和warnings各最多5项，每项最多80字。'''
 
 
-def generate_guide(trip, day_date, conditions, transport=None):
+def generate_guide(trip, day_date, conditions, transport=None, total_timeout=None):
     config = settings()
     if not config['DEEPSEEK_API_KEY']:
         raise GuideError(503, 'DEEPSEEK_NOT_CONFIGURED', '请在本地 .env 填写 DEEPSEEK_API_KEY 后重试。')
@@ -141,16 +192,27 @@ def generate_guide(trip, day_date, conditions, transport=None):
                           'remainingMinutes': remaining(stop),
                           'place': {key: (stop.get('place') or {}).get(key) for key in ('name', 'indoor')}} for stop in stops],
                'legs': [{key: leg.get(key) for key in ('fromStopId', 'toStopId', 'mode', 'durationMinutes', 'walkingMeters', 'sourceType')} for leg in day.get('legs', [])]}
+    deadline = active_deadline(total_timeout)
     try:
         messages = [{'role': 'system', 'content': SYSTEM_PROMPT},
                     {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
-        with httpx.Client(timeout=httpx.Timeout(45, connect=8), transport=transport, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(transport=transport, trust_env=False, follow_redirects=False) as client:
             for attempt in range(2):
+                if is_generation_cancelled():
+                    raise GenerationCancelled()
+                budget_left = deadline - time.monotonic()
+                if budget_left <= 0:
+                    raise httpx.ReadTimeout('Total generation timeout exceeded')
                 response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions',
                                        headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
                                        json={'model': config['DEEPSEEK_MODEL'], 'messages': messages,
                                              'response_format': {'type': 'json_object'}, 'thinking': {'type': 'disabled'},
-                                             'max_tokens': 4096, 'stream': False})
+                                             'max_tokens': 6000, 'stream': False},
+                                       timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
+                if is_generation_cancelled():
+                    raise GenerationCancelled()
+                if time.monotonic() > deadline:
+                    raise httpx.ReadTimeout('Total generation timeout exceeded')
                 errors = {401: ('DEEPSEEK_AUTH_FAILED', 'DeepSeek 密钥无效，请检查本地配置。'),
                           402: ('DEEPSEEK_BALANCE_LOW', 'DeepSeek 账户余额不足，请在官方平台充值后重试。'),
                           429: ('DEEPSEEK_RATE_LIMITED', 'DeepSeek 请求繁忙，请稍后重试。')}
@@ -162,10 +224,25 @@ def generate_guide(trip, day_date, conditions, transport=None):
                 try:
                     if len(response.content) > 160000:
                         raise ValueError('Oversized response')
-                    choice = response.json()['choices'][0]
-                    if not isinstance(choice, dict) or choice.get('finish_reason') != 'stop':
-                        raise ValueError('Incomplete generation')
-                    result = GeneratedGuide.model_validate_json(choice['message']['content'])
+                    try:
+                        payload = response.json()
+                    except json.JSONDecodeError as error:
+                        raise IncompleteModelOutput('Truncated JSON envelope') from error
+                    choice = payload['choices'][0]
+                    if not isinstance(choice, dict):
+                        raise ValueError('Malformed choice')
+                    if choice.get('finish_reason') != 'stop':
+                        raise IncompleteModelOutput('Incomplete generation')
+                    raw_content = (choice['message']['content'] or '').strip()
+                    if raw_content.startswith('```'):
+                        raw_content = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw_content, flags=re.IGNORECASE).strip()
+                    if not raw_content:
+                        raise IncompleteModelOutput('Empty generation')
+                    try:
+                        json.loads(raw_content)
+                    except json.JSONDecodeError as error:
+                        raise IncompleteModelOutput('Truncated JSON output') from error
+                    result = GeneratedGuide.model_validate_json(raw_content)
                     advice = {stop.stopId: stop.advice for stop in result.stops}
                     if len(advice) != len(result.stops) or set(advice) - {stop['id'] for stop in stops}:
                         raise ValueError('Unknown or duplicate stop')
@@ -173,14 +250,18 @@ def generate_guide(trip, day_date, conditions, transport=None):
                 except (ValidationError, ValueError, TypeError, KeyError, IndexError):
                     if attempt:
                         raise
-                    # One bounded correction; no retry for auth, quota, HTTP or timeout errors.
+                    if deadline - time.monotonic() <= 0:
+                        raise httpx.ReadTimeout('Total generation timeout exceeded')
+                    # One bounded correction within the same total deadline; no retry for auth, quota, HTTP or timeout errors.
                     messages.append({'role': 'user', 'content': '上次输出没有通过格式校验。请重新返回完整且简短的JSON，严格使用示例的五个顶层字段和给定stopId，不写HTML、具体钟点或其他字段，每站建议控制在100字内。'})
     except httpx.TimeoutException as error:
-        raise GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 生成超时，请稍后重试；行程没有变化。') from error
+        raise GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 攻略生成超时（已达总等待上限），原有行程未变化，请稍后重试。') from error
     except httpx.HTTPError as error:
         raise GuideError(502, 'DEEPSEEK_UNAVAILABLE', '暂时无法连接 DeepSeek，请稍后重试。') from error
+    except IncompleteModelOutput as error:
+        raise GuideError(502, 'DEEPSEEK_INVALID_RESPONSE', 'AI 输出不完整（内容被截断或未闭合），原有行程未变化，请重新生成。') from error
     except (ValidationError, ValueError, TypeError, KeyError, IndexError) as error:
-        raise GuideError(502, 'DEEPSEEK_INVALID_RESPONSE', 'AI 返回内容不完整或不符合格式，请重新生成。') from error
+        raise GuideError(502, 'DEEPSEEK_INVALID_RESPONSE', 'AI 返回内容不符合格式要求，原有行程未变化，请重新生成。') from error
     warnings = list(result.warnings)
     warnings.extend(warning['message'] for warning in conditions.get('warnings', []) if warning.get('code') != 'DEMO_DATA')
     if conditions['weather'].get('status') not in ('AVAILABLE', 'DEMO'):

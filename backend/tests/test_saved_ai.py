@@ -127,3 +127,93 @@ def test_overlapping_requests_share_one_model_generation(tmp_path,monkeypatch):
             responses=[first.result(),second.result()]
         assert all(response.status_code==200 for response in responses)
         assert len(calls)==1
+
+
+def test_saved_ai_flight_epoch_prevents_cancelled_or_superseded_write(tmp_path):
+    cache=cache_class()(tmp_path)
+    key=('trip','2026-11-17',1,'ITINERARY')
+    role1,flight1=cache.acquire_flight(key)
+    assert role1=='owner'
+    role2,flight2=cache.acquire_flight(key,supersede=True)
+    assert role2=='owner' and flight1.cancelled.is_set() and flight2.epoch>flight1.epoch
+    fresh={'tripId':'trip','date':key[1],'baseVersion':1,'summary':'FRESH_RETRY'}
+    old={'tripId':'trip','date':key[1],'baseVersion':1,'summary':'OLD_CANCELLED'}
+    assert cache.commit_flight(key,flight2,fresh)['summary']=='FRESH_RETRY'
+    assert cache.commit_flight(key,flight1,old) is None
+    assert cache.get(key)['summary']=='FRESH_RETRY'
+
+
+def test_cancelled_http_generation_never_persists_or_overwrites_immediate_retry(tmp_path,monkeypatch):
+    import json,socket,sqlite3,threading,time
+    import httpx,uvicorn
+
+    monkeypatch.setenv('DEEPSEEK_API_KEY','sk-mock-only')
+    monkeypatch.setenv('DEEPSEEK_MODEL','mock-gateway')
+    monkeypatch.setenv('DEEPSEEK_BASE_URL','https://api.deepseek.com')
+
+    state={'calls':0}
+    def mock_gateway(req):
+        body=json.loads(req.content.decode('utf-8'))
+        if body.get('tools'):
+            return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{}'}}]})
+        state['calls']+=1
+        n=state['calls']
+        if n in (1,2):
+            time.sleep(0.7)
+            payload={'summary':f'OLD_CANCELLED_{n}','weatherAdvice':'未知天气。',
+                     'stops':[{'title':'西湖','kind':'ATTRACTION','placeName':'西湖','address':'杭州','visitMinutes':60,'indoor':False,'advice':'旧建议'},
+                              {'title':'灵隐寺','kind':'ATTRACTION','placeName':'灵隐寺','address':'杭州','visitMinutes':60,'indoor':True,'advice':'旧建议'}]
+                     if 'availableMinutes' in body['messages'][1]['content']
+                     else [{'stopId':'silk','advice':f'OLD_ADVICE_{n}'}],
+                     'tips':[],'warnings':[]}
+        else:
+            time.sleep(0.08)
+            payload={'summary':'FRESH_RETRY_RESULT','weatherAdvice':'未知天气。',
+                     'stops':[{'stopId':'silk','advice':'FRESH_ADVICE'}],
+                     'tips':[],'warnings':[]}
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':json.dumps(payload,ensure_ascii=False)}}]})
+
+    sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
+    db_path=tmp_path/'cancel.sqlite3'
+    app=create_app(database_url=f'sqlite:///{db_path}',demo_enabled=True,data_dir=tmp_path,uploads_dir=tmp_path/'uploads',
+                   allowed_origins=[f'http://127.0.0.1:{port}'],deepseek_transport=httpx.MockTransport(mock_gateway),
+                   route_transport=httpx.MockTransport(lambda req:httpx.Response(200,json={'status':'0'})))
+    server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=port,log_level='error'))
+    thread=threading.Thread(target=server.run,daemon=True);thread.start()
+    try:
+        for _ in range(60):
+            try:
+                if httpx.get(f'http://127.0.0.1:{port}/api/health',timeout=0.2).status_code==200:break
+            except Exception:time.sleep(0.05)
+
+        with httpx.Client(base_url=f'http://127.0.0.1:{port}',timeout=5.0) as client:
+            auth=client.post('/api/auth/demo',json={'persona':'owner'}).json()['data']
+            csrf=auth['csrfToken']
+            trip_id=client.get('/api/trips').json()['data'][0]['id']
+
+            # 1) Blank day: cancel mid-flight -> wait past late finish -> refresh/reopen must stay NOT_GENERATED and DB/disk clean
+            blank_url=f'/api/trips/{trip_id}/days/2026-11-14/ai-itinerary'
+            with pytest.raises(httpx.TimeoutException):
+                client.post(blank_url,json={'expectedVersion':1},headers={'X-CSRF-Token':csrf},timeout=0.15)
+            time.sleep(0.85)
+            reopen=client.get(blank_url+'?expectedVersion=1').json()['data']
+            assert reopen['status']=='NOT_GENERATED' and reopen['result'] is None
+            assert list((tmp_path/'saved-ai').glob('*.json'))==[]
+            with sqlite3.connect(db_path) as conn:
+                assert conn.execute('SELECT COUNT(*) FROM simulations').fetchone()[0]==0
+
+            # 2) Populated day: cancel slow Req 1 -> immediately retry Req 2 -> Req 2 gets fresh result and late Req 1 never overwrites
+            day_url=f'/api/trips/{trip_id}/days/2026-11-13/ai-itinerary'
+            with pytest.raises(httpx.TimeoutException):
+                client.post(day_url,json={'expectedVersion':1},headers={'X-CSRF-Token':csrf},timeout=0.15)
+            retry=client.post(day_url,json={'expectedVersion':1,'supersede':True},headers={'X-CSRF-Token':csrf},timeout=3.0)
+            assert retry.status_code==200,retry.text
+            assert retry.json()['data']['summary']=='FRESH_RETRY_RESULT'
+            time.sleep(0.85)
+            persisted=client.get(day_url+'?expectedVersion=1').json()['data']
+            assert persisted['status']=='AVAILABLE' and persisted['result']['summary']=='FRESH_RETRY_RESULT'
+            for saved_file in (tmp_path/'saved-ai').glob('*.json'):
+                assert 'OLD_CANCELLED' not in saved_file.read_text(encoding='utf-8')
+    finally:
+        server.should_exit=True
+        thread.join(timeout=3)

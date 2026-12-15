@@ -228,6 +228,7 @@ body { background: var(--bg); }
 .integration-timeline .row .control { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
 .integration-timeline .row .control button { color: var(--jade); background: #f6f9f4; border: 1px solid #cfdfd3; min-height: 34px; border-radius: 7px; }
 .integration-timeline .row .control button:hover { color: #fff; background: var(--jade); border-color: var(--jade); }
+.integration-timeline .row .control button[hidden] { display: none; }
 .integration-timeline > .row.now { background: #eaf4e9; border-color: #8cb6a2; color: var(--ink); box-shadow: none; }
 .integration-timeline > .row.now::before { background: var(--jade); color: #fff; border-color: var(--jade); }
 .integration-timeline > .row.now :is(.t,h3,.state b,.facts b) { color: var(--jade); }

@@ -31,10 +31,6 @@ export function renderScheduleWindow(dashboard,{root=document,now=Date.now()}={}
   if(sub)sub.textContent='请先重新设置日期和时间，再继续规划。';
   const clockLabel=root.querySelector('.now-top em');
   if(clockLabel)clockLabel.textContent='预设时间已过';
-  root.querySelectorAll('.ruler .stop.now').forEach(node=>{node.classList.remove('now');const status=node.querySelector('.s');if(status)status.textContent='时间待重设';});
-  root.querySelectorAll('.integration-timeline .row.now').forEach(node=>{
-    node.classList.remove('now');node.querySelectorAll('.t em,.state b').forEach(status=>{status.textContent='时间待重设';});
-  });
   root.querySelectorAll('.now-bar i.on').forEach(node=>node.classList.remove('on'));
   return state;
 }

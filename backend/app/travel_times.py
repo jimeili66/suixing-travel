@@ -25,7 +25,7 @@ class _SpacedTransport(httpx.BaseTransport):
     def handle_request(self,request):
         global _LAST_REQUEST
         with _UPSTREAM_LOCK:
-            pause=.45-(time.monotonic()-_LAST_REQUEST)
+            pause=.15-(time.monotonic()-_LAST_REQUEST)
             if pause>0:time.sleep(pause)
             _LAST_REQUEST=time.monotonic()
         return self.inner.handle_request(request)

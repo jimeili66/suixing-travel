@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import hmac
 import logging
@@ -9,12 +10,14 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import delete, select
+from starlette.datastructures import MutableHeaders
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from . import providers, schemas, deepseek, itinerary
@@ -44,15 +47,16 @@ def iso(dt):
 def load_environment():
     env_file = ROOT / '.env'
     if env_file.exists():
-        allowed = {'APP_ENV', 'DEMO_ENABLED', 'DATABASE_URL', 'UPLOAD_DIR', 'ALLOWED_ORIGINS', 'AMAP_WEBSERVICE_KEY', 'COOKIE_SECURE', 'LLM_API_KEY', 'LLM_ENDPOINT', 'LLM_MODEL'}
+        allowed = {'APP_ENV', 'DEMO_ENABLED', 'DATABASE_URL', 'UPLOAD_DIR', 'ALLOWED_ORIGINS', 'AMAP_WEBSERVICE_KEY', 'COOKIE_SECURE', 'LLM_API_KEY', 'LLM_ENDPOINT', 'LLM_MODEL', 'ADMIN_USER_IDS'}
         for line in env_file.read_text(encoding='utf-8-sig').splitlines():
             key, separator, value = line.partition('=')
             if separator and key.strip() in allowed:
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=None, allowed_origins=None, map_proxy_transport=None, deepseek_transport=None, weather_transport=None, hero_transport=None, introduction_transport=None, route_transport=None):
+def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=None, allowed_origins=None, map_proxy_transport=None, deepseek_transport=None, weather_transport=None, hero_transport=None, introduction_transport=None, route_transport=None, ai_total_timeout=None):
     load_environment()
+    ai_budget = deepseek.TOTAL_GENERATION_TIMEOUT_SECONDS if ai_total_timeout is None else max(0.05, float(ai_total_timeout))
     production = os.environ.get('APP_ENV', 'development') == 'production'
     demo_enabled = (os.environ.get('DEMO_ENABLED', 'false' if production else 'true').lower() == 'true') if demo_enabled is None else demo_enabled
     if production and demo_enabled:
@@ -64,6 +68,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     database_url = database_url or os.environ.get('DATABASE_URL', 'sqlite:///' + str(data_dir / 'travel.sqlite3'))
     engine, session_factory = make_database(database_url)
     origins = allowed_origins or os.environ.get('ALLOWED_ORIGINS', 'http://127.0.0.1:8001,http://127.0.0.1:8000,http://127.0.0.1:8765').split(',')
+    admin_ids = {value.strip() for value in os.environ.get('ADMIN_USER_IDS', '').split(',') if value.strip()}
     limiter = Limiter()
     weather_search = WeatherSearch(transport=weather_transport if weather_transport is not None else deepseek_transport,cache_dir=data_dir/'weather-search')
     saved_ai = SavedAI(data_dir/'saved-ai')
@@ -86,6 +91,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     app.state.travel_times = travel_times
     app.state.hero_images = hero_images
     app.state.place_introductions = place_introductions
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
                        allow_methods=['GET', 'POST', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'X-CSRF-Token'])
 
@@ -121,29 +127,48 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         logging.getLogger('suixing').exception('Internal error %s', request_id)
         return error_response(500, 'INTERNAL_ERROR', '服务暂时发生错误，请稍后重试', request_id=request_id)
 
-    @app.middleware('http')
-    async def protect_requests(request, call_next):
-        if request.url.path.startswith('/api/') and request.method in ('POST', 'PATCH', 'DELETE', 'PUT'):
-            origin = request.headers.get('origin')
-            if origin and origin not in origins:
-                return error_response(403, 'ORIGIN_DENIED', '请求来源不被允许')
-            key = (request.client.host if request.client else 'unknown', 'auth' if request.url.path.startswith('/api/auth/') else 'write')
-            if not limiter.allowed(key, 60 if key[1] == 'auth' else 150):
-                return error_response(429, 'RATE_LIMITED', '操作频繁，请稍后重试')
-            if request.url.path not in ('/api/auth/register', '/api/auth/login', '/api/auth/demo'):
-                token = request.cookies.get('suixing_session')
-                with session_factory() as db:
-                    session = db.get(LoginSession, hash_token(token)) if token else None
-                    if not session or not valid_expiry(session.expires_at):
-                        return error_response(401, 'UNAUTHENTICATED', '请先登录')
-                    if not hmac.compare_digest(request.headers.get('x-csrf-token', ''), session.csrf):
-                        return error_response(403, 'CSRF_FAILED', '登录校验已变化，请刷新页面后重试')
-        response = await call_next(request)
-        response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-        if request.url.path.startswith('/api/'):
-            response.headers.setdefault('Cache-Control', 'no-store')
-        return response
+    class ProtectRequestsMiddleware:
+        def __init__(self, asgi_app):
+            self.asgi_app = asgi_app
+
+        async def __call__(self, scope, receive, send):
+            if scope['type'] != 'http':
+                await self.asgi_app(scope, receive, send)
+                return
+            request = Request(scope)
+            path = request.url.path
+            if path.startswith('/api/') and request.method in ('POST', 'PATCH', 'DELETE', 'PUT'):
+                origin = request.headers.get('origin')
+                if origin and origin not in origins:
+                    await error_response(403, 'ORIGIN_DENIED', '请求来源不被允许')(scope, receive, send)
+                    return
+                key = (request.client.host if request.client else 'unknown', 'auth' if path.startswith('/api/auth/') else 'write')
+                if not limiter.allowed(key, 60 if key[1] == 'auth' else 150):
+                    await error_response(429, 'RATE_LIMITED', '操作频繁，请稍后重试')(scope, receive, send)
+                    return
+                if path not in ('/api/auth/register', '/api/auth/login', '/api/auth/demo'):
+                    token = request.cookies.get('suixing_session')
+                    with session_factory() as db:
+                        session = db.get(LoginSession, hash_token(token)) if token else None
+                        if not session or not valid_expiry(session.expires_at):
+                            await error_response(401, 'UNAUTHENTICATED', '请先登录')(scope, receive, send)
+                            return
+                        if not hmac.compare_digest(request.headers.get('x-csrf-token', ''), session.csrf):
+                            await error_response(403, 'CSRF_FAILED', '登录校验已变化，请刷新页面后重试')(scope, receive, send)
+                            return
+
+            async def send_with_headers(message):
+                if message['type'] == 'http.response.start':
+                    headers = MutableHeaders(scope=message)
+                    headers['X-Content-Type-Options'] = 'nosniff'
+                    headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+                    if path.startswith('/api/'):
+                        headers.setdefault('Cache-Control', 'no-store')
+                await send(message)
+
+            await self.asgi_app(scope, receive, send_with_headers)
+
+    app.add_middleware(ProtectRequestsMiddleware)
 
     def db_dependency():
         with session_factory() as db:
@@ -163,8 +188,12 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     def ok(value):
         return {'data': value}
 
+    def is_admin(user):
+        return user.id in admin_ids and not user.username.startswith('demo_')
+
     def user_view(user, session):
-        return {'id': user.id, 'username': user.username, 'displayName': user.display_name, 'csrfToken': session.csrf}
+        return {'id': user.id, 'username': user.username, 'displayName': user.display_name,
+                'csrfToken': session.csrf, 'isAdmin': is_admin(user)}
 
     def login_response(db, user, request):
         old_token = request.cookies.get('suixing_session')
@@ -267,6 +296,26 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         response.delete_cookie('suixing_session', path='/')
         return response
 
+    @app.get('/api/admin/users')
+    def admin_users(q: str = Query('', max_length=60), page: int = Query(1, ge=1, le=1_000_000_000),
+                    pageSize: int = Query(25, ge=1, le=100),
+                    user=Depends(current_user), db=Depends(db_dependency)):
+        if not is_admin(user):
+            fail(403, '需要管理员权限', 'ADMIN_REQUIRED')
+        query = q.strip()
+        filters = [~User.username.startswith('demo_', autoescape=True)]
+        if query:
+            filters.append(or_(User.username.icontains(query, autoescape=True),
+                               User.display_name.icontains(query, autoescape=True)))
+        total = db.scalar(select(func.count()).select_from(User).where(*filters))
+        page = min(page, max(1, (total + pageSize - 1) // pageSize))
+        rows = db.execute(select(User.username, User.display_name, User.created_at).where(*filters)
+                          .order_by(User.created_at.desc(), User.id.desc())
+                          .offset((page - 1) * pageSize).limit(pageSize))
+        return ok({'users': [{'username': name, 'displayName': display_name, 'createdAt': created}
+                             for name, display_name, created in rows],
+                   'page': page, 'pageSize': pageSize, 'total': total})
+
     @app.get('/api/trips')
     def trips(deleted: bool = False, user=Depends(current_user), db=Depends(db_dependency)):
         result = []
@@ -338,7 +387,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             weather_search.search(value['city'])
             return trip_conditions(value, selected_date)
         except deepseek.GuideError as error:
-            if error.code in ('DEEPSEEK_AUTH_FAILED', 'DEEPSEEK_BALANCE_LOW'):
+            if error.code in ('DEEPSEEK_AUTH_FAILED', 'DEEPSEEK_BALANCE_LOW', 'AI_GENERATION_CANCELLED'):
                 raise
             result = trip_conditions(value, selected_date)
             result['weather'] = {'city': value['city'], 'date': datetime.now(SHANGHAI).date().isoformat(),
@@ -395,57 +444,132 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         result=saved_result(value,day_date.isoformat(),'ITINERARY',db)
         return ok({'status':'AVAILABLE' if result else 'NOT_GENERATED','result':result})
 
-    @app.post('/api/trips/{trip_id}/days/{day_date}/ai-guide')
-    def ai_guide(trip_id:str,day_date:date,body:schemas.AIGenerationRequest,user=Depends(current_user),db=Depends(db_dependency)):
-        _,value=checked_trip(db,trip_id,user,body.expectedVersion)
-        selected_date=day_date.isoformat()
-        key=(trip_id,selected_date,body.expectedVersion,'GUIDE')
-        # Serialise identical requests and recheck after waiting, before spending tokens.
-        db.rollback()
-        with saved_ai.locked(key):
-            db.expire_all();_,value=checked_trip(db,trip_id,user,body.expectedVersion)
-            cached=saved_result(value,selected_date,'GUIDE',db)
-            if cached and not body.refresh:return ok(cached)
-            if not deepseek.capability()['available']:
-                fail(503,'请在本地配置AI接口后重试。','DEEPSEEK_NOT_CONFIGURED')
-            if not limiter.allowed((user.id,'ai-guide'),4):
-                fail(429,'AI攻略每分钟最多生成4次，请稍后重试。','AI_GUIDE_RATE_LIMITED')
-            db.rollback()
+    async def execute_ai_generation(request: Request, user, trip_id: str, selected_date: str, body: schemas.AIGenerationRequest, kind: str, roles, generate_fn):
+        key = (trip_id, selected_date, body.expectedVersion, kind)
+        supersede = bool(body.supersede or body.refresh)
+        while True:
+            def check_initial():
+                with session_factory() as db:
+                    _, value = checked_trip(db, trip_id, user, body.expectedVersion, roles)
+                    cached = saved_result(value, selected_date, kind, db)
+                    return value, cached
+            _, cached = await asyncio.to_thread(check_initial)
+            if cached and not body.refresh:
+                return ok(cached)
+            if await request.is_disconnected():
+                return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+
+            flight_role, flight = saved_ai.acquire_flight(key, supersede=supersede)
+            supersede = False
+            if flight_role == 'wait':
+                while not flight.done.is_set():
+                    if await request.is_disconnected():
+                        return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+                    await asyncio.sleep(0.03)
+                if flight.result is not None and not flight.cancelled.is_set():
+                    def recheck_waiter():
+                        with session_factory() as db:
+                            checked_trip(db, trip_id, user, body.expectedVersion, roles)
+                    await asyncio.to_thread(recheck_waiter)
+                    return ok({**copy.deepcopy(flight.result), 'cached': True})
+                if flight.error is not None and not flight.cancelled.is_set():
+                    raise flight.error
+                continue
+
             try:
-                result=deepseek.generate_guide(value,selected_date,ai_conditions(value,selected_date),transport=deepseek_transport)
-            except deepseek.GuideError as error:fail(error.status,error.message,error.code)
-            db.expire_all();checked_trip(db,trip_id,user,body.expectedVersion)
-            return ok(saved_ai.put(key,result))
+                def preflight():
+                    with session_factory() as db:
+                        _, latest = checked_trip(db, trip_id, user, body.expectedVersion, roles)
+                        existing = saved_result(latest, selected_date, kind, db)
+                        if existing and not body.refresh:
+                            return latest, existing
+                        if kind == 'ITINERARY':
+                            if latest['status'] == 'ARCHIVED':
+                                fail(422, '已归档行程只能查看')
+                            selected_day = next(day for day in latest['days'] if day['date'] == selected_date)
+                            if latest.get('dataMode') != 'DEMO' and not selected_day['stops'] and itinerary.parsed(selected_day['endAt']) <= effective_now(latest):
+                                fail(422, '当天预设时间已过，请先设置未来出行日期。', 'AI_SCHEDULE_EXPIRED')
+                        if not deepseek.capability()['available']:
+                            fail(503, '请先配置AI接口。' if kind == 'ITINERARY' else '请在本地配置AI接口后重试。', 'DEEPSEEK_NOT_CONFIGURED')
+                        if not limiter.allowed((user.id, 'ai-guide'), 4):
+                            fail(429, 'AI攻略每分钟最多生成4次，请稍后重试。', 'AI_GUIDE_RATE_LIMITED')
+                        return latest, None
+
+                latest, existing = await asyncio.to_thread(preflight)
+                if existing is not None:
+                    saved_ai.finish_flight_cached(key, flight, existing)
+                    return ok(existing)
+
+                def run_work():
+                    with deepseek.generation_deadline(ai_budget, cancel_event=flight.cancelled):
+                        return generate_fn(latest)
+
+                done_flag = False
+                async def watch_disconnect():
+                    while not done_flag and not flight.cancelled.is_set():
+                        if await request.is_disconnected():
+                            saved_ai.cancel_flight(key, flight)
+                            return
+                        await asyncio.sleep(0.03)
+
+                watcher = asyncio.create_task(watch_disconnect())
+                try:
+                    result = await asyncio.to_thread(run_work)
+                except deepseek.GenerationCancelled:
+                    saved_ai.cancel_flight(key, flight)
+                    return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+                except deepseek.GuideError as error:
+                    fail(error.status, error.message, error.code)
+                finally:
+                    done_flag = True
+                    watcher.cancel()
+                    try:
+                        await watcher
+                    except asyncio.CancelledError:
+                        pass
+
+                if flight.cancelled.is_set() or await request.is_disconnected():
+                    saved_ai.cancel_flight(key, flight)
+                    return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+
+                def commit_work():
+                    def persist_proposal(res):
+                        with session_factory() as db:
+                            checked_trip(db, trip_id, user, body.expectedVersion, roles)
+                            if kind == 'ITINERARY' and res.get('isProposal'):
+                                proposal_id = ident()
+                                res['proposalId'] = proposal_id
+                                db.add(Simulation(id=proposal_id, trip_id=trip_id, actor_id=user.id,
+                                                  base_version=body.expectedVersion, state='READY',
+                                                  data={'kind': 'AI_ITINERARY', 'date': selected_date, 'proposal': res}))
+                                db.commit()
+                        return res
+                    return saved_ai.commit_flight(key, flight, result, persist_fn=persist_proposal)
+
+                stored = await asyncio.to_thread(commit_work)
+                if stored is None:
+                    return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+                return ok(stored)
+            except Exception as err:
+                saved_ai.fail_flight(key, flight, err)
+                raise
+
+    @app.post('/api/trips/{trip_id}/days/{day_date}/ai-guide')
+    async def ai_guide(trip_id:str,day_date:date,body:schemas.AIGenerationRequest,request:Request,user=Depends(current_user)):
+        selected_date=day_date.isoformat()
+        return await execute_ai_generation(
+            request, user, trip_id, selected_date, body, 'GUIDE', None,
+            lambda value: deepseek.generate_guide(value, selected_date, ai_conditions(value, selected_date), transport=deepseek_transport),
+        )
 
     @app.post('/api/trips/{trip_id}/days/{day_date}/ai-itinerary')
-    def ai_itinerary(trip_id:str,day_date:date,body:schemas.AIGenerationRequest,user=Depends(current_user),db=Depends(db_dependency)):
-        _,value=checked_trip(db,trip_id,user,body.expectedVersion,['OWNER','EDITOR'])
+    async def ai_itinerary(trip_id:str,day_date:date,body:schemas.AIGenerationRequest,request:Request,user=Depends(current_user)):
         selected_date=day_date.isoformat()
-        key=(trip_id,selected_date,body.expectedVersion,'ITINERARY')
-        db.rollback()
-        with saved_ai.locked(key):
-            db.expire_all();_,value=checked_trip(db,trip_id,user,body.expectedVersion,['OWNER','EDITOR'])
-            cached=saved_result(value,selected_date,'ITINERARY',db)
-            if cached and not body.refresh:return ok(cached)
-            if value['status']=='ARCHIVED':fail(422,'已归档行程只能查看')
-            selected_day=next(day for day in value['days'] if day['date']==selected_date)
-            if value.get('dataMode')!='DEMO' and not selected_day['stops'] and itinerary.parsed(selected_day['endAt'])<=effective_now(value):
-                fail(422,'当天预设时间已过，请先设置未来出行日期。','AI_SCHEDULE_EXPIRED')
-            if not deepseek.capability()['available']:fail(503,'请先配置AI接口。','DEEPSEEK_NOT_CONFIGURED')
-            if not limiter.allowed((user.id,'ai-guide'),4):
-                fail(429,'AI攻略每分钟最多生成4次，请稍后重试。','AI_GUIDE_RATE_LIMITED')
-            db.rollback()
-            try:
-                result=itinerary.generate_itinerary(value,selected_date,ai_conditions(value,selected_date),transport=deepseek_transport,
-                                                    travel_times=travel_times.for_day)
-            except deepseek.GuideError as error:fail(error.status,error.message,error.code)
-            db.expire_all();checked_trip(db,trip_id,user,body.expectedVersion,['OWNER','EDITOR'])
-            if result['isProposal']:
-                proposal_id=ident();result['proposalId']=proposal_id
-                db.add(Simulation(id=proposal_id,trip_id=trip_id,actor_id=user.id,base_version=body.expectedVersion,
-                                  state='READY',data={'kind':'AI_ITINERARY','date':selected_date,'proposal':result}))
-                db.commit()
-            return ok(saved_ai.put(key,result))
+        return await execute_ai_generation(
+            request, user, trip_id, selected_date, body, 'ITINERARY', ['OWNER', 'EDITOR'],
+            lambda value: itinerary.generate_itinerary(value, selected_date, ai_conditions(value, selected_date), transport=deepseek_transport,
+                                                       travel_times=travel_times.for_day),
+        )
 
     @app.post('/api/trips/{trip_id}/days/{day_date}/ai-itinerary/{proposal_id}/apply')
     def apply_ai_itinerary(trip_id: str, day_date: date, proposal_id: str, body: schemas.Versioned, user=Depends(current_user), db=Depends(db_dependency)):
@@ -886,6 +1010,9 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     @app.get('/index.html', include_in_schema=False)
     def html_index():
         return FileResponse(frontend / 'index.html', headers={'Cache-Control': 'no-cache'})
+    @app.get('/admin/users', include_in_schema=False)
+    def admin_users_page():
+        return FileResponse(frontend / 'admin-users.html', headers={'Cache-Control': 'no-store'})
     if (frontend / 'js').exists():
         app.mount('/js', StaticFiles(directory=frontend / 'js'), name='javascript')
     @app.get('/integration.css', include_in_schema=False)

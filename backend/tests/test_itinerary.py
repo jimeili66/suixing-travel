@@ -245,3 +245,88 @@ def test_generation_rechecks_version_after_model_returns(tmp_path):
         response = client.post(f'/api/trips/{trip_id}/days/2030-01-01/ai-itinerary', json={'expectedVersion': 1})
         assert response.status_code == 409
         assert client.get(f'/api/trips/{trip_id}').json()['data']['days'][0]['stops'] == []
+
+
+def test_total_timeout_bounds_itinerary_generation_including_retry():
+    import time as _time
+    calls = []
+    def slow_invalid(request):
+        calls.append(request)
+        _time.sleep(0.16)
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': '{"summary":"incomplete"}'}}]})
+    with pytest.raises(GuideError) as caught:
+        generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, httpx.MockTransport(slow_invalid), total_timeout=0.12)
+    assert caught.value.status == 504 and caught.value.code == 'DEEPSEEK_TIMEOUT'
+    assert '超时' in caught.value.message
+    assert len(calls) == 1
+
+    retry_calls = []
+    def slow_across_two_attempts(request):
+        retry_calls.append(request)
+        _time.sleep(0.11)
+        if len(retry_calls) == 1:
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': '{"summary":"bad"}'}}]})
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(model_plan())}}]})
+    with pytest.raises(GuideError) as caught2:
+        generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, httpx.MockTransport(slow_across_two_attempts), total_timeout=0.18)
+    assert caught2.value.status == 504 and caught2.value.code == 'DEEPSEEK_TIMEOUT'
+    assert len(retry_calls) == 2
+
+
+@pytest.mark.parametrize('payload', [
+    {'choices': [{'finish_reason': 'length', 'message': {'content': json.dumps(model_plan())}}]},
+    {'choices': [{'finish_reason': 'stop', 'message': {'content': '{"summary":"被截断的JSON'}}]},
+])
+def test_incomplete_itinerary_output_gives_distinct_message_from_timeout(payload):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    with pytest.raises(GuideError) as caught:
+        generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport)
+    assert caught.value.status == 502 and caught.value.code == 'AI_ITINERARY_INVALID'
+    assert '输出不完整' in caught.value.message and '超时' not in caught.value.message
+
+
+def test_http_ai_itinerary_enforces_shared_total_timeout_without_mutating_trip(tmp_path):
+    import time as _time
+    def slow_gateway(request):
+        _time.sleep(0.14)
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(model_plan())}}]})
+    app = create_app(database_url=f'sqlite:///{tmp_path / "timeout.sqlite3"}', demo_enabled=True,
+                     data_dir=tmp_path, uploads_dir=tmp_path / 'uploads',
+                     deepseek_transport=httpx.MockTransport(slow_gateway), ai_total_timeout=0.20)
+    with TestClient(app) as client:
+        auth = client.post('/api/auth/demo', json={'persona': 'owner'}).json()['data']
+        client.headers['X-CSRF-Token'] = auth['csrfToken']
+        trip = client.post('/api/trips', json={'title': '南京测试', 'city': '南京', 'startDate': '2030-01-01', 'endDate': '2030-01-01', 'contextMode': 'VISITOR'}).json()['data']
+        before = client.get(f'/api/trips/{trip["id"]}').json()['data']
+        res = client.post(f'/api/trips/{trip["id"]}/days/2030-01-01/ai-itinerary', json={'expectedVersion': 1})
+        assert res.status_code == 504
+        assert res.json()['error']['code'] == 'DEEPSEEK_TIMEOUT'
+        assert '超时' in res.json()['error']['message']
+        assert client.get(f'/api/trips/{trip["id"]}').json()['data'] == before
+
+
+def test_vague_meal_or_rest_place_names_are_rejected_and_corrected_to_specific_venues():
+    vague = model_plan()
+    vague['stops'] = [
+        {'title': '大巴扎附近餐厅', 'kind': 'MEAL', 'placeName': '大巴扎附近餐厅', 'address': '乌鲁木齐天山区', 'visitMinutes': 60, 'indoor': True, 'advice': '品尝手抓饭与烤肉。'},
+        {'title': '二道桥周边休息', 'kind': 'REST', 'placeName': '二道桥周边休息', 'address': '乌鲁木齐天山区', 'visitMinutes': 30, 'indoor': True, 'advice': '稍作休息。'},
+    ]
+    concrete = model_plan()
+    concrete['stops'] = [
+        {'title': '阿凡提和田烧烤乐园', 'kind': 'MEAL', 'placeName': '阿凡提和田烧烤乐园', 'address': '乌鲁木齐市天山区解放南路', 'visitMinutes': 60, 'indoor': True, 'advice': '品尝本地风味餐，提前核实营业时间。'},
+        {'title': '新疆国际大巴扎观光塔', 'kind': 'ATTRACTION', 'placeName': '新疆国际大巴扎观光塔', 'address': '乌鲁木齐市天山区解放南路8号', 'visitMinutes': 45, 'indoor': True, 'advice': '登塔俯瞰街区，提前核实开放情况。'},
+    ]
+    calls = []
+    def respond(request):
+        calls.append(request)
+        chosen = vague if len(calls) == 1 else concrete
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(chosen, ensure_ascii=False)}}]})
+
+    result = generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport=httpx.MockTransport(respond))
+    assert len(calls) == 2
+    assert [s['title'] for s in result['stops']] == ['阿凡提和田烧烤乐园', '新疆国际大巴扎观光塔']
+    assert all(s['place']['address'] for s in result['stops'])
+
+    with pytest.raises(GuideError) as caught:
+        generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport=transport_for(vague))
+    assert caught.value.code == 'AI_ITINERARY_INVALID'

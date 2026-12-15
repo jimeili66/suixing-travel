@@ -374,3 +374,55 @@ def test_weather_api_is_explicit_private_versioned_and_not_demo_dated(tmp_path):
         auth = client.post('/api/auth/demo', json={'persona': 'other'}).json()['data']
         client.headers['X-CSRF-Token'] = auth['csrfToken']
         assert client.post(url, json={'expectedVersion': 1}).status_code == 404
+
+
+def test_amap_weather_fast_path_serves_live_observation_forecast_and_falls_back(monkeypatch):
+    monkeypatch.setenv('AMAP_WEBSERVICE_KEY', 'amap-test-key')
+    amap_calls = []
+    deepseek_calls = []
+
+    def amap_respond(request):
+        amap_calls.append(request)
+        url = str(request.url)
+        if '/v3/config/district' in url:
+            return httpx.Response(200, json={'status': '1', 'districts': [{'name': '杭州市', 'adcode': '330100', 'level': 'city'}]})
+        if '/v3/weather/weatherInfo' in url:
+            if request.url.params.get('extensions') == 'base':
+                return httpx.Response(200, json={'status': '1', 'lives': [{
+                    'city': '杭州市', 'adcode': '330100', 'weather': '晴', 'temperature': '18',
+                    'temperature_float': '18.0', 'reporttime': '2026-11-14 02:30:00'}]})
+            return httpx.Response(200, json={'status': '1', 'forecasts': [{
+                'city': '杭州市', 'adcode': '330100', 'reporttime': '2026-11-14 02:30:00',
+                'casts': [
+                    {'date': '2026-11-14', 'dayweather': '小雨', 'nightweather': '多云', 'daytemp': '19', 'nighttemp': '15'},
+                    {'date': '2026-11-15', 'dayweather': '晴', 'nightweather': '晴', 'daytemp': '22', 'nighttemp': '12'},
+                ]}]})
+        return httpx.Response(404)
+
+    def deepseek_respond(request):
+        deepseek_calls.append(request)
+        return httpx.Response(200, json=upstream(
+            {**forecast(), 'date': '2026-11-20', 'lowC': 10, 'highC': 16, 'description': '多云'},
+            {'url': URL, 'title': '杭州天气预报', 'snippet': '20日 多云 16℃/10℃', 'published_at': '2026-11-13T12:00:00Z'}))
+
+    service = WeatherSearch(
+        transport=httpx.MockTransport(deepseek_respond),
+        amap_transport=httpx.MockTransport(amap_respond),
+        clock=lambda: NOW,
+    )
+    live = service.search('杭州')
+    assert live['status'] == 'AVAILABLE' and live['provider'] == 'AMAP' and live['sourceType'] == 'WEB_SEARCH'
+    assert live['conditionType'] == 'OBSERVATION' and live['temperatureC'] == 18.0 and live['description'] == '晴'
+    assert len(deepseek_calls) == 0
+
+    tomorrow = service.search('杭州', target_date='2026-11-15', forecast_only=True)
+    assert tomorrow['provider'] == 'AMAP' and tomorrow['conditionType'] == 'FORECAST'
+    assert (tomorrow['lowC'], tomorrow['highC']) == (12.0, 22.0) and tomorrow['description'] == '晴'
+    # Adcode was cached, so district lookup only happened once across both searches
+    assert sum(1 for r in amap_calls if '/v3/config/district' in str(r.url)) == 1
+    assert len(deepseek_calls) == 0
+
+    # Date outside Amap's 4-day window falls back cleanly to DeepSeek
+    far_future = service.search('杭州', target_date='2026-11-20', forecast_only=True)
+    assert far_future['provider'] == 'DEEPSEEK' and far_future['date'] == '2026-11-20'
+    assert len(deepseek_calls) == 1

@@ -7,6 +7,21 @@ export function acknowledgedPlanWarnings(originalWarnings,visibleWarnings,checke
   return [...new Set([...checked,...(confirmPlan?originalWarnings.filter(warning=>!visibleCodes.has(warning.code)).map(warning=>warning.code):[])])];
 }
 
+export function summarizeCandidateWarnings(visibleWarnings,formatMessage=w=>w.message || w.code){
+  const items=(visibleWarnings || []).map(w=>({code:w.code,text:formatMessage(w)})).filter(w=>w.text);
+  if(items.length<=4)return {summary:items.map(w=>w.text),details:[]};
+  const opening=items.filter(w=>w.code==='UNKNOWN_OPENING_HOURS');
+  const route=items.filter(w=>w.code==='UNKNOWN_ROUTE');
+  const others=items.filter(w=>w.code!=='UNKNOWN_OPENING_HOURS' && w.code!=='UNKNOWN_ROUTE');
+  const summary=[];
+  if(opening.length)summary.push(opening.length===1?opening[0].text:`${opening.length} 个站点的营业 / 开放时间待核实。`);
+  if(route.length)summary.push(route.length===1?route[0].text:`${route.length} 段站间路线与交通时长待核实。`);
+  for(const item of others){
+    if(!summary.includes(item.text))summary.push(item.text);
+  }
+  return {summary,details:items.map(w=>w.text)};
+}
+
 export function planningPreferenceChanges(data){
   const changes={maxWalkMeters:Number(data.get('maxWalkMeters')),pace:data.get('pace'),travelModes:data.getAll('modes'),restMinutes:Number(data.get('restMinutes')),arrivalBufferMinutes:Number(data.get('arrivalBufferMinutes'))};
   if(!changes.travelModes.length)throw new Error('请至少选择一种交通方式。');

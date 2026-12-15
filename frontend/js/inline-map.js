@@ -1,6 +1,6 @@
 import {waypointsForDay,loadMapSDK,createMapAdapter} from './maps.js?v=inline-map-20261116';
 import {escapeHTML as e,statusName} from './render.js';
-import {scheduleStatus} from './schedule-clock.js?v=audit-20261118';
+import {scheduleStatus} from './schedule-clock.js?v=expired-stops-1';
 
 const COLORS={COMPLETED:'#7b8781',SKIPPED:'#7b8781',IN_PROGRESS:'#0f7a68',PLANNED:'#c47a35'};
 const CACHE_TTL=30*60*1000,CACHE_LIMIT=128;

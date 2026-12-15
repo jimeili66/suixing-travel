@@ -1,6 +1,6 @@
 # 随行智旅（Suixing Travel）
 
-基于 **FastAPI + SQLite + 原生 HTML/CSS/JS** 的个人旅行行程规划应用，采用 iOS 26 Liquid Glass 视觉风格，开箱即用，无需前端构建步骤。
+基于 **FastAPI + SQLite + 原生 HTML/CSS/JS** 的个人旅行行程规划应用，开箱即用，无需前端构建步骤。
 
 ## 核心功能
 
@@ -49,7 +49,7 @@ python -m venv .venv
 ```text
 suixing-travel/
 ├── backend/         # FastAPI 接口、SQLite/Alembic 数据层与自动化测试
-├── frontend/        # 静态页面、iOS 26 Liquid Glass 样式与原生 JS 模块
+├── frontend/        # 静态页面、样式与原生 JS 模块
 ├── docs/            # 接口文档与地图配置说明
 ├── start.cmd        # Windows 一键启动脚本
 ├── Start-App.ps1    # PowerShell 启动脚本

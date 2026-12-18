@@ -8,7 +8,7 @@ import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summ
 import {mountTripMap} from './maps.js?v=inline-map-20261116';
 import {createInlineMap} from './inline-map.js?v=expired-stops-1';
 import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=ai-wait-1';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=local1';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=timeout-fix-1';
 import {createWeatherSearch} from './weather-search.js';
 import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-20261118';
 import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
@@ -142,9 +142,9 @@ async function generateAllEmptyDays(){
       if(!ok)failures.push(date.slice(5));
     }
   }
-  notify(`正在为 ${queue.length} 天分批规划，每次最多两天。`);
+  notify(`正在为 ${queue.length} 天依次规划，避免接口拥堵超时…`);
   try{
-    await Promise.all([worker(),worker()]);
+    await worker();
     if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
   }finally{if(activeBatch===batch)activeBatch=null;}
 }

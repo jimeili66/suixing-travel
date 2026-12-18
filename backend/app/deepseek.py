@@ -18,7 +18,7 @@ from .database import ROOT, utcnow
 from .schemas import Strict
 from .planner import effective_now
 
-TOTAL_GENERATION_TIMEOUT_SECONDS = 60.0
+TOTAL_GENERATION_TIMEOUT_SECONDS = 80.0
 _GENERATION_DEADLINE: ContextVar[float | None] = ContextVar('suixing_ai_deadline', default=None)
 _GENERATION_CANCEL: ContextVar[object | None] = ContextVar('suixing_ai_cancel', default=None)
 

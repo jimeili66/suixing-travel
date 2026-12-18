@@ -1,14 +1,14 @@
 import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=recovery1';
 import {guideToText,stripExpiredWeather} from './ai-guide.js?v=recovery1';
 
-export const MAX_AI_WAIT_SECONDS=60;
+export const MAX_AI_WAIT_SECONDS=80;
 
 export function waitingStage(elapsedSeconds=0,maxWaitSeconds=MAX_AI_WAIT_SECONDS){
   const limit=Math.max(1,Math.round(maxWaitSeconds || MAX_AI_WAIT_SECONDS));
   const elapsed=Math.max(0,Math.floor(elapsedSeconds || 0));
   const percent=Math.min(95,Math.max(8,Math.round((elapsed/limit)*95)));
   let stageIndex=1,stageLabel='步骤 1/3 · 正在核实天气与当天可用窗口…',hint='原有行程保持不变，等待期间随时可取消返回。';
-  if(elapsed>=40){
+  if(elapsed>=Math.max(40,Math.round(limit*0.66))){
     stageIndex=3;stageLabel='步骤 3/3 · 仍在等待模型收尾校验，即将达到总时限…';
     hint=`将在 ${limit} 秒总时限内自动结束，也可现在取消返回原行程。`;
   }else if(elapsed>=20){

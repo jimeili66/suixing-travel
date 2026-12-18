@@ -219,7 +219,7 @@ def generate_itinerary(trip, day_date, conditions, transport=None, travel_times=
     if available < 90:
         raise GuideError(422, 'AI_DAY_TOO_SHORT', '当天剩余时间不足以安排完整行程，请选择其他日期。')
     preferences = trip.get('preferences', {})
-    max_stops = max(2, min(8, available // 95))
+    max_stops = max(2, min(5, available // 130))
     if is_generation_cancelled():
         raise GenerationCancelled()
     popular_pois = _prefetch_popular_pois(trip.get('city') or '') if transport is None else []
@@ -254,7 +254,7 @@ kind只能为ATTRACTION、MEAL、REST、PERFORMANCE、CUSTOM。visitMinutes为15
                     raise httpx.ReadTimeout('Total generation timeout exceeded')
                 response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions', headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
                                        json={'model': config['DEEPSEEK_MODEL'], 'messages': messages, 'response_format': {'type': 'json_object'},
-                                             'thinking': {'type': 'disabled'}, 'max_tokens': 6000, 'stream': False},
+                                             'thinking': {'type': 'disabled'}, 'max_tokens': 2600, 'stream': False},
                                        timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
                 if is_generation_cancelled():
                     raise GenerationCancelled()
@@ -471,10 +471,15 @@ def backup_route(trip, day_date):
         candidates = [(name,city) for name in walks[index].split()]
     else:
         until, pois = _POPULAR_POI_CACHE.get(city,(0,[]))
-        if until <= time.monotonic():
+        if until <= time.monotonic() or not pois:
             return None
-        offset = 3*(index-len(walks))
-        candidates = [(p['name'],p['address']) for p in pois[offset:offset+3]]
+        pool = [(p['name'], p['address']) for p in pois
+                if p.get('name') and p['name'] not in used and '不对外开放' not in p['name']]
+        if not pool:
+            return None
+        offset = (3 * (index - len(walks))) % len(pool)
+        rotated = pool[offset:] + pool[:offset]
+        candidates = rotated[:4]
     stops = []
     for name,address in candidates:
         if name in used:

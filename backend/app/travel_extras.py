@@ -21,7 +21,7 @@ def _strip_fences(raw: str) -> str:
     return text
 
 
-def _deepseek_json(messages: list[dict], *, timeout: float = 35.0, max_tokens: int = 2400) -> dict:
+def _deepseek_json(messages: list[dict], *, timeout: float = 65.0, max_tokens: int = 2400) -> dict:
     cfg = settings()
     if not cfg['DEEPSEEK_API_KEY']:
         raise GuideError(503, 'DEEPSEEK_NOT_CONFIGURED', '请先在本地 .env 配置 DEEPSEEK_API_KEY 后再使用 AI 解析功能。')
@@ -30,11 +30,13 @@ def _deepseek_json(messages: list[dict], *, timeout: float = 35.0, max_tokens: i
         'model': cfg['DEEPSEEK_MODEL'],
         'messages': messages,
         'temperature': 0.2,
+        'thinking': {'type': 'disabled'},
         'max_tokens': max_tokens,
         'response_format': {'type': 'json_object'},
+        'stream': False,
     }
     try:
-        with httpx.Client(timeout=timeout, trust_env=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)), trust_env=False) as client:
             resp = client.post(f"{cfg['DEEPSEEK_BASE_URL']}/chat/completions", headers=headers, json=body)
     except httpx.TimeoutException as error:
         raise GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 解析超时，请稍后重试。') from error
@@ -203,7 +205,7 @@ def generate_packing_list(trip: dict, weather: dict | None = None) -> dict:
             '分类控制在 4 个左右（证件、衣物、电子、防护/特色），每类 3-5 项，结合目的地气候与步行强度给出针对性物品。'
         )
         user_msg = f'目的地：{city}\n出发日期：{start_date}\n行程天数：{days_count} 天\n参考天气：{weather_desc or "未知（请结合季节建议）"}'
-        data = _deepseek_json([{'role': 'system', 'content': system}, {'role': 'user', 'content': user_msg}], timeout=22.0, max_tokens=900)
+        data = _deepseek_json([{'role': 'system', 'content': system}, {'role': 'user', 'content': user_msg}], timeout=45.0, max_tokens=900)
         cats = []
         for c in (data.get('categories') or [])[:6]:
             if not isinstance(c, dict):

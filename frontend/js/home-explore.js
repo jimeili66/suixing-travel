@@ -1,7 +1,7 @@
 import {addPackingItem} from './packing-items.js';
 import {ideas,routeDays,dashboardIcon as icon,forecastHTML,destinationButtons,buildHomeTrip} from './home-dashboard.js?v=routes-1';
 import {escapeHTML as esc} from './render.js?v=travel-dashboard-1';
-import {api,applyImportedGuide} from './api.js?v=5';
+import {api,applyImportedGuide} from './api.js?v=6';
 
 const forecastCache=new Map();
 const cityKey=v=>v.trim().replace(/市$/,'');

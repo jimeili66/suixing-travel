@@ -261,10 +261,10 @@ def ask_assistant(
                     'messages': messages,
                     'response_format': {'type': 'json_object'},
                     'thinking': {'type': 'disabled'},
-                    'max_tokens': 1200,
+                    'max_tokens': 2400,
                     'stream': False,
                 },
-                timeout=httpx.Timeout(30.0, connect=8.0),
+                timeout=httpx.Timeout(65.0, connect=10.0),
             )
     except httpx.TimeoutException as error:
         raise deepseek.GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 助手响应超时，请稍后重试。') from error

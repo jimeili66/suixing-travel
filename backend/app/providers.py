@@ -192,9 +192,9 @@ def assisted_parse(text, trip, date, transport=None):
               '仅返回JSON：scenario为DELAY/QUEUE/RAIN/REST/UNKNOWN，minutes为1..720整数或null，targetStopId只能取候选ID或null。'
               '不明确的时长或对象使用UNKNOWN，不猜地点、天气、交通、票价。不要输出解释或Markdown。')
     try:
-        with httpx.Client(timeout=8, trust_env=False, transport=transport) as client:
+        with httpx.Client(timeout=httpx.Timeout(20.0, connect=8.0), trust_env=False, transport=transport) as client:
             response = client.post(endpoint, headers={'Authorization': 'Bearer ' + key}, json={
-                'model': model, 'temperature': 0, 'max_tokens': 300,
+                'model': model, 'temperature': 0, 'thinking': {'type': 'disabled'}, 'max_tokens': 300,
                 'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': json.dumps({'input': text[:2000], 'stops': candidates}, ensure_ascii=False)}]})
             response.raise_for_status()
             raw_content = (response.json()['choices'][0]['message']['content'] or '').strip()

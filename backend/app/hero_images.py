@@ -485,7 +485,7 @@ class HeroImageSearch:
         if not target:
             return []
         try:
-            with httpx.Client(timeout=httpx.Timeout(12, connect=6), trust_env=False, follow_redirects=False) as fast_client:
+            with httpx.Client(timeout=httpx.Timeout(22, connect=8), trust_env=False, follow_redirects=False) as fast_client:
                 res = fast_client.post(
                     config['DEEPSEEK_BASE_URL'] + '/chat/completions',
                     headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
@@ -586,6 +586,13 @@ class HeroImageSearch:
                 if lm_hit:
                     value, content = lm_hit
                     return self._store(city, value, content, destination)
+                fallback = self._wiki_fallback(fast_dl, city, destination)
+                if fallback:
+                    value, content = fallback
+                    return self._store(city, value, content, destination)
+            if previous['status'] == 'AVAILABLE':
+                return {**previous, 'reason': '暂未找到新的可用图片，继续使用当前背景。'}
+            return self._store(city, {'status': 'NOT_FOUND', 'city': city, 'destination': destination, 'reason': '未找到该地点的可用照片，继续使用原底纹。', 'fetchedAt': self.clock().isoformat(timespec='seconds')}, destination=destination)
         location_rules = ('请先联网确定city最具代表性、最广为人知的一座地标建筑，再查找该建筑本身的真实照片。'
                           '需要大景色：远景、全景、广角或航拍横向构图，让完整地标融入周围城市天际线、江河和开阔环境，subject写明建筑名称与全景主题。'
                           '地标应可辨识但不要占满画面；不要近距离特写、局部建筑、仰拍、竖图、人物或无地标的普通街景。'

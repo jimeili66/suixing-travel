@@ -410,10 +410,10 @@ class PlaceIntroductionSearch:
                 '只返回JSON，字段必须齐全：{"status":"AVAILABLE或NOT_FOUND","placeName":"原样填写用户placeName",'
                 '"summary":"约100至160字的地点简介","highlights":["看点"],"visitTips":["提醒"],"sourceUrls":["给定资料中的URL"]}。'
                 'NOT_FOUND时summary为空、三个列表为空。最多5个来源，任何单项文字最多400字。')
-        with httpx.Client(timeout=httpx.Timeout(42,connect=8),transport=self.transport,trust_env=False,follow_redirects=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(55,connect=10),transport=self.transport,trust_env=False,follow_redirects=False) as client:
             response=client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions',headers={'Authorization':'Bearer '+config['DEEPSEEK_API_KEY']},
                 json={'model':config['DEEPSEEK_MODEL'],'messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps(context,ensure_ascii=False)}],
-                      'thinking':{'type':'disabled'},'max_tokens':900,'stream':False})
+                      'response_format':{'type':'json_object'},'thinking':{'type':'disabled'},'max_tokens':900,'stream':False})
         if response.status_code!=200:
             code,message={401:('DEEPSEEK_AUTH_FAILED','DeepSeek密钥认证失败，请检查本地配置。'),402:('DEEPSEEK_BALANCE_LOW','DeepSeek余额不足，请充值后重试。'),
                 429:('DEEPSEEK_RATE_LIMITED','地点介绍查询较繁忙，请稍后重试。')}.get(response.status_code,('PLACE_INTRO_UNAVAILABLE','地点介绍服务暂不可用，请稍后重试。'))

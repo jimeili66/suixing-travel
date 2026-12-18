@@ -207,7 +207,7 @@ def generate_guide(trip, day_date, conditions, transport=None, total_timeout=Non
                                        headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
                                        json={'model': config['DEEPSEEK_MODEL'], 'messages': messages,
                                              'response_format': {'type': 'json_object'}, 'thinking': {'type': 'disabled'},
-                                             'max_tokens': 6000, 'stream': False},
+                                             'max_tokens': 3000, 'stream': False},
                                        timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
                 if is_generation_cancelled():
                     raise GenerationCancelled()

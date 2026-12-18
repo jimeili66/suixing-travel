@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {buildHomeTrip, matchHomeTrips, homeDashboardHTML} from './home-dashboard.js';
 
+test('keyless home explains local routes and manual entry',()=>{
+  const local=homeDashboardHTML({localRoutes:{杭州:3}});
+  assert.match(local,/本地路线/);
+  assert.match(local,/直接输入景点名称/);
+  assert.match(local,/data-home-mode="IMPORT"[^>]*disabled/);
+  assert.match(homeDashboardHTML(),/AI 智能规划/);
+});
+
 test('quick planning sends the chosen rhythm and a validated inclusive date range',()=>{
   const draft={city:'  苏州  ',startDate:'2028-02-28',endDate:'2028-03-01',pace:'RELAXED'};
   assert.deepEqual(buildHomeTrip(draft,'LOCAL'),{title:'苏州3日游',city:'苏州',

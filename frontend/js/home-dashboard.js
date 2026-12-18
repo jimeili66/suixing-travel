@@ -87,18 +87,18 @@ function tripTiles(trips,activeId){
   }).join('');
 }
 
-export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=Date.now()}={}){
+export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=Date.now(),localRoutes=null}={}){
   const today=shanghaiDate.format(now), start=shiftDate(today,1), end=shiftDate(today,3);
   const tools=[['spark','AI 攻略','ai-guide'],['document','导入攻略','import'],['map','行程地图','map'],['cloud','实时天气','weather'],['food','附近美食','food'],['check','打包清单','packing'],['download','导出行程','export'],['heart','我的收藏','saved']];
   return `
     <div class="sx-main">
     <section class="home-hero" aria-labelledby="homeTitle">
       <img class="home-hero-bg" src="${media(destinations[0])}" alt="" fetchpriority="high" />
-      <div class="home-hero-title"><h1 id="homeTitle">开启你的专属旅行计划</h1><p>从一处心动的风景出发</p></div>
+      <div class="home-hero-title"><h1 id="homeTitle">开启你的专属旅行计划</h1><p>${localRoutes?'本地版 · 试试杭州三日游，或自选景点安排路线':'从一处心动的风景出发'}</p></div>
       <div class="home-planner-box">
         <div class="home-plan-tabs" aria-label="规划方式">
-          <button type="button" class="home-plan-tab is-active" data-home-mode="VISITOR" aria-pressed="true">${dashboardIcon('spark')}AI 智能规划</button>
-          <button type="button" class="home-plan-tab" data-home-mode="IMPORT" aria-pressed="false">攻略导入</button>
+          <button type="button" class="home-plan-tab is-active" data-home-mode="VISITOR" aria-pressed="true">${dashboardIcon('spark')}${localRoutes?'本地路线':'AI 智能规划'}</button>
+          <button type="button" class="home-plan-tab" data-home-mode="IMPORT" aria-pressed="false"${localRoutes?' disabled title="需先配置 DeepSeek"':''}>攻略导入</button>
           <button type="button" class="home-plan-tab" data-home-mode="PICKS" aria-pressed="false">自选景点规划</button>
         </div>
         <form class="home-plan-form" id="homeQuickPlanForm">
@@ -117,7 +117,7 @@ export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=D
             </div>
             <input type="hidden" name="address"><input type="hidden" name="lat"><input type="hidden" name="lon">
             <div data-places class="route-row" aria-live="polite"></div>
-            <small>最多选 20 站，优先从搜索结果添加。AI 排序后按天分配，确认预览后新建行程。</small>
+            <small>${localRoutes?'直接输入景点名称，按顺序添加，最多选 20 站。确认预览后新建行程。':'最多选 20 站，优先从搜索结果添加。AI 排序后按天分配，确认预览后新建行程。'}</small>
           </div>
         </form>
       </div>

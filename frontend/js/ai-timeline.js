@@ -31,7 +31,8 @@ export function failureDetails(error){
   if(error?.status===0)return {kind:'NETWORK',title:'网络连接中断',message:'连接恢复后请先刷新行程，查看已有结果。'};
   if(error?.status===429 || error?.code==='DEEPSEEK_RATE_LIMITED')return {kind:'BUSY',title:'请求较多',message:'请稍后再试，已生成的内容会保留。'};
   if(error?.status===409)return {kind:'CONFLICT',title:'行程已更新',message:'行程版本已变化，请刷新正式行程后重新生成。'};
-  if(error?.code==='DEEPSEEK_NOT_CONFIGURED')return {kind:'CONFIG',title:'尚未配置',message:'智能规划暂未开放，可导入攻略或手动添加地点。'};
+  if(error?.code==='NO_LOCAL_ROUTE')return {kind:'LOCAL',title:'没有可用的内置路线',message:error.message};
+  if(error?.code==='DEEPSEEK_NOT_CONFIGURED')return {kind:'CONFIG',title:'尚未配置',message:'AI 攻略需要配置 DeepSeek。可手动添加地点或使用首页的自选景点规划。'};
   if(error?.code==='DEEPSEEK_AUTH_FAILED')return {kind:'AUTH',title:'认证失败',message:'智能规划暂不可用，请联系网站管理员。'};
   if(error?.code==='DEEPSEEK_TIMEOUT' || error?.status===504)return {kind:'TIMEOUT',title:'生成超时',message:error?.message || 'AI 攻略生成超时（已达总等待上限），原有行程未变化，请稍后重试。'};
   if(error?.code==='AI_ITINERARY_INVALID' || error?.code==='DEEPSEEK_INVALID_RESPONSE')return {kind:'INCOMPLETE',title:'输出不完整',message:error?.message || 'AI 输出不完整或格式未通过校验，原有行程未变化，请重新生成。'};
@@ -81,6 +82,9 @@ export function timelineStatusHTML(update){
     return `<section class="ai-timeline-status ai-timeline-loading" data-ai-status-panel tabindex="-1" role="status" aria-live="polite" aria-busy="true"><p>${e(update.message || '正在保存今日行程…')}</p><div class="ai-timeline-status-actions">${button('取消并返回原行程','ai-itinerary-original')}</div></section>`;
   }
   const errorKind=update.errorKind || 'ERROR';
+  if(errorKind==='LOCAL'){
+    return `<section class="ai-timeline-status" role="status"><p>${e(update.message)}</p><div class="ai-timeline-status-actions">${button('添加第一站','add-stop')}${button('返回原行程','ai-itinerary-original')}</div></section>`;
+  }
   const errorTitle=update.errorTitle || (update.operation==='SAVE'?'保存未完成':'生成未完成');
   return `<section class="ai-timeline-status ai-timeline-error" data-ai-status-panel data-ai-error-kind="${e(errorKind)}" tabindex="-1" role="alert" aria-live="assertive"><div class="ai-error-head"><span class="ai-error-badge">${e(errorTitle)}</span></div><p>${e(update.message || '生成未完成，请稍后重试。')}</p><div class="ai-timeline-status-actions">${errorKind==='SESSION'?button('重新登录','auth'):['NETWORK','CONFLICT','UNCERTAIN'].includes(errorKind)?button('刷新行程','refresh'):button(update.operation==='SAVE'?'重试保存':'重试生成',update.operation==='SAVE'?'ai-itinerary-save':'ai-itinerary-regenerate')}${button('返回原行程','ai-itinerary-original')}</div></section>`;
 }
@@ -309,7 +313,7 @@ export function createAITimeline({getContext,request,onChange,onWeather,onSaved,
           const ctx=getContext();
           if(ctx && ctx.date===snapshot.date && ctx.tripId===snapshot.tripId && ctx.accountId===snapshot.accountId){
             onWeather?.(null);
-            onChange?.({status:'ERROR',result:slot.result,errorKind:details.kind,errorTitle:details.title,message:`生成失败：${details.message}`});
+            onChange?.({status:'ERROR',result:slot.result,errorKind:details.kind,errorTitle:details.title,message:details.kind==='LOCAL'?details.message:`生成失败：${details.message}`});
           }
         }
         return false;

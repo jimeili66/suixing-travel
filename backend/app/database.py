@@ -147,7 +147,7 @@ def migrate(engine):
     from alembic import command
     from alembic.config import Config
     config = Config(str(ROOT / 'alembic.ini'))
-    config.set_main_option('script_location', str(ROOT / 'backend' / 'alembic'))
+    config.set_main_option('script_location', str(ROOT / 'backend' / 'alembic').replace('%', '%%'))
     with engine.begin() as connection:
         config.attributes['connection'] = connection
         command.upgrade(config, 'head')

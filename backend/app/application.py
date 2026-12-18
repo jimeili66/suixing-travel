@@ -284,7 +284,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
 
     @app.get('/api/capabilities')
     def get_capabilities():
-        return ok(providers.capabilities(demo_enabled))
+        return ok({**providers.capabilities(demo_enabled), 'localRoutes': itinerary.local_route_days()})
 
     @app.post('/api/auth/register')
     def register(body: schemas.Registration, request: Request, db=Depends(db_dependency)):
@@ -666,7 +666,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                             selected_day = next(day for day in latest['days'] if day['date'] == selected_date)
                             if latest.get('dataMode') != 'DEMO' and not selected_day['stops'] and itinerary.parsed(selected_day['endAt']) <= effective_now(latest):
                                 fail(422, '当天预设时间已过，请先设置未来出行日期。', 'AI_SCHEDULE_EXPIRED')
-                        if not deepseek.capability()['available']:
+                        if (kind != 'ITINERARY' or selected_day['stops']) and not deepseek.capability()['available']:
                             fail(503, '请先配置AI接口。' if kind == 'ITINERARY' else '请在本地配置AI接口后重试。', 'DEEPSEEK_NOT_CONFIGURED')
                         if not limiter.allowed((user.id, 'ai-guide'), 20):
                             fail(429, 'AI攻略每分钟最多生成20次，请稍后重试。', 'AI_GUIDE_RATE_LIMITED')
@@ -684,6 +684,12 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                     with deepseek.generation_deadline(budget, cancel_event=flight.cancelled):
                         if not blank:
                             return await asyncio.to_thread(generate_fn, latest)
+                        if not deepseek.capability()['available']:
+                            route = itinerary.backup_route(latest, selected_date)
+                            if not route:
+                                fail(422, '当天没有合适的内置路线，请手动添加地点或在首页自选景点。', 'NO_LOCAL_ROUTE')
+                            route['summary'] = '本地规划根据内置景点和可用时间安排，保存前请核实交通与开放时间。'
+                            return route
                         try:
                             conditions = await asyncio.wait_for(
                                 asyncio.to_thread(ai_conditions, latest, selected_date), timeout=3.0)

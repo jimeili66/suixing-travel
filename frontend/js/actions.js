@@ -8,7 +8,7 @@ import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summ
 import {mountTripMap} from './maps.js?v=inline-map-20261116';
 import {createInlineMap} from './inline-map.js?v=expired-stops-1';
 import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=ai-wait-1';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=recovery2';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=local1';
 import {createWeatherSearch} from './weather-search.js';
 import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-20261118';
 import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
@@ -21,7 +21,7 @@ import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,
 import {addPackingItem} from './packing-items.js';
 import {mountExplore} from './home-explore.js?v=routes-1';
 import {startHomePlan} from './home-plan.js?v=1';
-import {buildHomeTrip,matchHomeTrips,dashboardIcon,homeDashboardHTML} from './home-dashboard.js?v=themes-1';
+import {buildHomeTrip,matchHomeTrips,dashboardIcon,homeDashboardHTML} from './home-dashboard.js?v=local1';
 import {startLiveClock,renderLiveClock,setClockPreview} from './live-clock.js?v=aligned-clock-20261116';
 import {scheduleAt} from './schedule-clock.js?v=expired-stops-1';
 import {createTimePreview,previewTime} from './time-preview.js?v=time-preview-20261116';
@@ -1115,7 +1115,9 @@ function renderHomePagePanel(){
   const previousForm=container.querySelector('form');
   const previousDraft=previousForm?Object.fromEntries(['city','startDate','endDate','pace'].map(name=>[name,previousForm.elements[name].value])):null;
   let quickMode=container.querySelector('[data-home-mode][aria-pressed="true"]')?.dataset.homeMode || 'VISITOR';
-  container.innerHTML=homeDashboardHTML({city:state.trip?.city,pace:state.trip?.preferences?.pace,
+  const localRoutes=state.capabilities.aiGuide?.available===false?state.capabilities.localRoutes:null;
+  if(localRoutes && quickMode==='IMPORT')quickMode='VISITOR';
+  container.innerHTML=homeDashboardHTML({city:state.trip?.city || (localRoutes?'杭州':''),pace:state.trip?.preferences?.pace,localRoutes,
     trips:state.user?state.trips:[],activeId:state.trip?.id});
   const form=container.querySelector('#homeQuickPlanForm');
   if(previousDraft){
@@ -1147,6 +1149,12 @@ function renderHomePagePanel(){
       const {resume,choices}=matchHomeTrips(trips,body);
       if(resume)return resumeHomeTrip(resume.id,true);
       if(choices.length)return chooseHomeTrip(choices,body);
+      if(localRoutes && !Object.hasOwn(localRoutes,body.city.replace(/市$/,''))){
+        quickMode='PICKS';
+        syncMode();
+        form.elements.placeName.focus();
+        return notify('这座城市还没有内置路线，请添加想去的景点后再规划。');
+      }
       return createHomeTrip(body);
     });
   });
@@ -1353,6 +1361,7 @@ async function init() {
   }
   catch(error){if(error.status!==401){renderEmpty(errorMessage(error));return;}}
   renderShell(null,state.capabilities);renderEmpty('请登录、注册或明确选择进入演示。');
+  if(document.body.dataset.page==='home' && state.capabilities.aiGuide?.available===false)renderHomePagePanel();
   if(document.body.dataset.page!=='home')authDialog();
 }
 startLiveClock({onTick:now=>{

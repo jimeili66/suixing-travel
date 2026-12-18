@@ -670,9 +670,29 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                             fail(503, '请先配置AI接口。' if kind == 'ITINERARY' else '请在本地配置AI接口后重试。', 'DEEPSEEK_NOT_CONFIGURED')
                         if not limiter.allowed((user.id, 'ai-guide'), 20):
                             fail(429, 'AI攻略每分钟最多生成20次，请稍后重试。', 'AI_GUIDE_RATE_LIMITED')
-                        return latest, existing
+                        other_places = []
+                        if kind == 'ITINERARY' and len(latest.get('days', [])) > 1:
+                            seen_p = set()
+                            for d in latest['days']:
+                                if d['date'] == selected_date:
+                                    continue
+                                for s in d.get('stops') or []:
+                                    for nm in (s.get('title'), (s.get('place') or {}).get('name')):
+                                        nm_s = str(nm or '').strip()
+                                        if nm_s and nm_s.casefold() not in seen_p:
+                                            seen_p.add(nm_s.casefold())
+                                            other_places.append(nm_s)
+                                if not d.get('stops'):
+                                    other_saved = saved_result(latest, d['date'], 'ITINERARY', db)
+                                    for s in (other_saved or {}).get('stops') or []:
+                                        for nm in (s.get('title'), (s.get('place') or {}).get('name')):
+                                            nm_s = str(nm or '').strip()
+                                            if nm_s and nm_s.casefold() not in seen_p:
+                                                seen_p.add(nm_s.casefold())
+                                                other_places.append(nm_s)
+                        return latest, existing, other_places
 
-                latest, existing = await asyncio.to_thread(preflight)
+                latest, existing, other_places = await asyncio.to_thread(preflight)
                 if existing is not None and not body.refresh:
                     saved_ai.finish_flight_cached(key, flight, existing)
                     return ok(existing)
@@ -697,6 +717,8 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                             conditions = {'weather': {'status':'UNAVAILABLE', 'sourceType':'UNKNOWN'}, 'warnings':[]}
                         if flight.cancelled.is_set():
                             raise deepseek.GenerationCancelled()
+                        if other_places:
+                            conditions = {**conditions, 'otherDaysPlaces': other_places}
                         return await asyncio.to_thread(generate_fn, latest, conditions, drafts.append)
 
                 done_flag = False

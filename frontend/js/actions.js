@@ -142,10 +142,11 @@ async function generateAllEmptyDays(){
       if(!ok)failures.push(date.slice(5));
     }
   }
-  notify(`正在为 ${queue.length} 天依次规划，避免接口拥堵超时…`);
+  notify(`正在为剩余 ${queue.length} 天依次规划，已生成的天数可直接点击上方日期切换查看与保存…`);
   try{
     await worker();
     if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
+    else if(current())notify('全部天数已规划完成，请点击上方各日期标签查看并保存。');
   }finally{if(activeBatch===batch)activeBatch=null;}
 }
 function returnOriginalTimeline(){
@@ -1066,12 +1067,21 @@ async function openHomeTool(tool){
 function enterHomePlan(id){
   if(state.trip?.id!==id || state.tripLoading || !state.user)return;
   const epoch=state.loadId;
+  const totalDays=state.trip.days?.length || 1;
   setActivePage('today');
+  if(totalDays>1 && !state.trip.days.find(d=>d.date===state.date)?.stops?.length){
+    notify(`共 ${totalDays} 天行程，正在规划第 1 天，完成后将自动继续规划其余 ${totalDays-1} 天…`);
+  }
   void startHomePlan({
     trip:state.trip,date:state.date,restore:state.timelineRestore,timeline:timelineController,
     current:()=>state.loadId===epoch && state.trip?.id===id && !state.timePreview && document.body.dataset.page==='today',
     validTime:requireValidTime,
     reveal:()=>$('.integration-timeline')?.scrollIntoView({block:'nearest'}),
+  }).then(started=>{
+    if(!started || state.trip?.id!==id || state.timePreview)return;
+    const moreEmpty=state.trip.days.filter(d=>!d.stops.length &&
+      timelineController.getDayAiStatus(id,d.date)!=='ready' && !timelineController.isPending(id,d.date));
+    if(moreEmpty.length)return generateAllEmptyDays();
   }).catch(error=>showError(error));
 }
 

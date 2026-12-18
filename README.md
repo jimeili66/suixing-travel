@@ -6,7 +6,7 @@
 
 完整解压后双击 `启动随行智旅.cmd`，保留启动窗口，浏览器会打开 [随行智旅首页](http://127.0.0.1:18081/index.html#home)。压缩包已附带 Python 和依赖。GitHub 的 “Code → Download ZIP” 仅下载源码。
 
-注册本机账号或选择演示体验。未配置密钥时可以使用 10 个城市的内置路线、自选景点、行程管理、预算、住宿和预约提醒。DeepSeek 和高德联网功能需自行配置。详见 [Windows 使用说明](Windows使用说明.txt)。
+注册本机账号或选择演示体验。本仓库已内置比赛评审可用的 `.env`（包含 DeepSeek 与高德地图 API 配置），下载源码或克隆仓库后直接运行 `start.cmd` 即可完整体验 AI 规划、互动地图、实时天气、附近美食等全部功能。详见 [Windows 使用说明](Windows使用说明.txt)。
 
 基于 **FastAPI + SQLite + 原生 HTML/CSS/JS** 的个人旅行行程规划应用，开箱即用，无需前端构建步骤。
 
@@ -42,9 +42,9 @@ $env:ALLOWED_ORIGINS = 'http://127.0.0.1:18081'
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 18081
 ```
 
-## 外部服务配置（可选）
+## 外部服务配置
 
-将 `.env.example` 复制为 `.env` 并按需填写（切勿提交 `.env` 到仓库），修改后重启服务生效：
+仓库根目录已附带比赛评审专用的 `.env` 配置文件，下载项目后无需手动配置即可直接体验全部联网与 AI 功能。如需替换为个人密钥，可直接编辑 `.env`（格式参考 `.env.example`），修改后重启服务生效：
 
 | 变量名 | 用途 |
 | --- | --- |

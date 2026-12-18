@@ -318,6 +318,49 @@ def test_guangzhou_search_explicitly_requires_canton_tower(tmp_path,city):
     assert '地标建筑' in prompt and '普通街景' in prompt
 
 
+def test_province_region_landmarks_and_baike_bcebos_normalization(tmp_path):
+    from backend.app.hero_images import region_landmarks_for
+    assert '赛里木湖' in region_landmarks_for('新疆')
+    assert '赛里木湖' in region_landmarks_for('新疆维吾尔自治区')
+    assert '玉龙雪山' in region_landmarks_for('云南省')
+    assert '纳木错' in region_landmarks_for('西藏自治区')
+
+    portrait_buf = io.BytesIO()
+    Image.new('RGB', (600, 900), (40, 80, 120)).save(portrait_buf, format='JPEG')
+    portrait_bytes = portrait_buf.getvalue()
+    landscape_buf = io.BytesIO()
+    Image.new('RGB', (1200, 750), (30, 120, 190)).save(landscape_buf, format='JPEG')
+    landscape_bytes = landscape_buf.getvalue()
+
+    seen_image_urls = []
+
+    def respond(request):
+        url = str(request.url)
+        if 'BaikeLemmaCardApi' in url:
+            key = request.url.params.get('bk_key')
+            if key == '喀纳斯湖':
+                return httpx.Response(200, json={'title': '喀纳斯湖', 'image': 'https://bkimg.cdn.bcebos.com/pic/portrait'})
+            if key == '赛里木湖':
+                return httpx.Response(200, json={'title': '赛里木湖', 'image': 'https://bkimg.cdn.bcebos.com/pic/sailimu?x-bce-process=image/resize,w_400'})
+            return httpx.Response(200, json={})
+        seen_image_urls.append(url)
+        if 'portrait' in url:
+            return httpx.Response(200, content=portrait_bytes, headers={'content-type': 'image/jpeg'})
+        if 'sailimu' in url:
+            return httpx.Response(200, content=landscape_bytes, headers={'content-type': 'application/octet-stream'})
+        return httpx.Response(404)
+
+    service = HeroImageSearch(tmp_path, transport=httpx.MockTransport(respond))
+    with httpx.Client(transport=service.transport) as client:
+        hit = service._try_landmark_list(client, ['喀纳斯湖', '赛里木湖'], '新疆', '新疆')
+    assert hit is not None
+    value, content = hit
+    assert value['status'] == 'AVAILABLE'
+    assert value['subject'] == '赛里木湖实景'
+    assert value['width'] == 1200 and value['height'] == 750
+    assert any('sailimu?x-bce-process=image/resize,w_1600,limit_1/format,f_jpg/quality,q_85' in u for u in seen_image_urls)
+
+
 def test_landmark_policy_ignores_old_generic_city_cache(tmp_path):
     from hashlib import sha256
     old_key=sha256('广州\0广州'.encode('utf-8')).hexdigest()

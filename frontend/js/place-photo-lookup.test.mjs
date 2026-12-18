@@ -180,3 +180,20 @@ test('isValidPlacePhoto rejects untrusted URLs, non-HTTPS schemes, and mismatche
     licenseUrl:'https://creativecommons.org/licenses/by-nc/4.0/',
   },PATH),false);
 });
+
+test('limits concurrent place lookups according to connection quality',async()=>{
+  for(const [connection,limit] of [[undefined,5],[{effectiveType:'4g'},6],[{effectiveType:'2g'},2],[{saveData:true},2]]){
+    const nodes=Array.from({length:9},(_,i)=>({dataset:{photoLookup:String(i)},isConnected:true,querySelector:()=>({})}));
+    let active=0,peak=0,count=0;
+    mountPlacePhotoLookup({context:()=>({accountId:'a',tripId:'t',version:1}),root:{
+      body:{},defaultView:{navigator:{connection},MutationObserver:class{observe(){}}},querySelectorAll:()=>nodes,
+    },request:async()=>{
+      count++;peak=Math.max(peak,++active);
+      await Promise.resolve();active--;
+      return {status:'NOT_FOUND',rechecked:true};
+    }});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(peak,limit);
+    assert.equal(count,9);
+  }
+});

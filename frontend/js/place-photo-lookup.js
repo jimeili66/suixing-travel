@@ -21,6 +21,13 @@ export function mountPlacePhotoLookup({request,context,root=document,onPhoto}){
   const pending=new Map(),queued=new Set(),rechecks=new Set();
   let active=0,firstPassActive=0;
 
+  function lookupLimit(){
+    const connection=root.defaultView?.navigator?.connection;
+    if(connection?.saveData || ['slow-2g','2g'].includes(connection?.effectiveType))return 2;
+    if(connection?.effectiveType==='3g')return 3;
+    return connection?.effectiveType==='4g'?6:5;
+  }
+
   function shared(path,key){
     const found=pending.get(key);
     if(found && found.expires>Date.now())return found.promise;
@@ -93,7 +100,15 @@ export function mountPlacePhotoLookup({request,context,root=document,onPhoto}){
     const photo=await shared(recheck?`${path}${retryQuery}`:path,key);
     if(!current(job))return;
     if(isValidPlacePhoto(photo,path)){
-      if(await showPhoto(job,photo) || !current(job))return;
+      if(await showPhoto(job,photo)){
+        if(recheck){
+          // A future render should reuse the recovered image, not the first miss.
+          const firstKey=JSON.stringify([ctx.accountId,ctx.tripId,ctx.version,id,false,null]);
+          pending.set(firstKey,{expires:Date.now()+3600_000,promise:Promise.resolve(photo)});
+        }
+        return;
+      }
+      if(!current(job))return;
       if(!recheck)rechecks.add({...job,failedImageId:photo.imageId});
       else label.textContent='实景照片暂时无法加载';
     }else if(!recheck && !photo?.rechecked)rechecks.add(job);
@@ -101,7 +116,7 @@ export function mountPlacePhotoLookup({request,context,root=document,onPhoto}){
   }
 
   function pump(){
-    while(active<3){
+    while(active<lookupLimit()){
       const recheck=queued.size===0;
       if(recheck && (firstPassActive || !rechecks.size))return;
       const queue=recheck?rechecks:queued;

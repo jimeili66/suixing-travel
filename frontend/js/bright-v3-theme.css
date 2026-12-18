@@ -1,0 +1,211 @@
+/* ==========================================================================
+   Suixing Travel · Bright Ice-Blue & Pure-White Theme (v3)
+   Single unified top navigation bar (no duplicate sidebar) + crisp white cards
+   ========================================================================== */
+
+:root {
+  --v3-bg: #f2f7ff;
+  --v3-surface: #ffffff;
+  --v3-surface-soft: #f8fbff;
+  --v3-border: #e6effc;
+  --v3-blue: #1677ff;
+  --v3-blue-hover: #0958d9;
+  --v3-blue-soft: #e8f2ff;
+  --v3-ink: #0f172a;
+  --v3-ink-2: #334155;
+  --v3-ink-3: #64748b;
+  --v3-shadow: 0 10px 28px -14px rgba(22, 65, 130, 0.16);
+  --v3-shadow-sm: 0 6px 18px -12px rgba(22, 65, 130, 0.14);
+}
+
+/* 1. Clean Bright Canvas (remove heavy dark/blurred wallpaper) */
+html, body {
+  background: linear-gradient(180deg, #eaf3ff 0%, #f4f8ff 48%, #edf4fe 100%) !important;
+  color: var(--v3-ink) !important;
+}
+
+body::before,
+body::after {
+  display: none !important;
+  content: none !important;
+}
+
+.page {
+  max-width: 1320px !important;
+  padding: 18px 24px 48px !important;
+}
+
+.meta-strip {
+  display: none !important;
+}
+
+/* 2. Single Unified Pure-White Topbar (no duplicate sidebar) */
+.appbar {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 60 !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+  border-bottom: 1px solid var(--v3-border) !important;
+  box-shadow: 0 4px 18px -12px rgba(15, 40, 85, 0.14) !important;
+  padding: 0 !important;
+  pointer-events: auto !important;
+}
+
+.appbar-inner {
+  max-width: 1320px !important;
+  margin: 0 auto !important;
+  height: 62px !important;
+  padding: 0 24px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 20px !important;
+  pointer-events: auto !important;
+}
+
+.wordmark {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  backdrop-filter: none !important;
+}
+
+.wordmark .logo-mark {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 10px !important;
+  background: linear-gradient(135deg, #1677ff, #38bdf8) !important;
+  box-shadow: 0 6px 14px -6px rgba(22, 119, 255, 0.55) !important;
+}
+
+.wordmark-text b {
+  font-size: 17px !important;
+  color: var(--v3-ink) !important;
+}
+
+.wordmark-text span {
+  display: inline !important;
+  margin-left: 6px !important;
+  font-size: 12px !important;
+  color: var(--v3-ink-3) !important;
+}
+
+.nav {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  height: 62px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  backdrop-filter: none !important;
+}
+
+.nav a {
+  height: 62px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  padding: 0 14px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--v3-ink-2) !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  border-bottom: 3px solid transparent !important;
+  transition: color 0.16s ease, border-color 0.16s ease !important;
+}
+
+.nav a b {
+  display: none !important;
+}
+
+.nav a:hover {
+  color: var(--v3-blue) !important;
+  background: rgba(22, 119, 255, 0.04) !important;
+}
+
+.nav a.active {
+  color: var(--v3-blue) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border-bottom-color: var(--v3-blue) !important;
+}
+
+.masthead-right {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 12px !important;
+  backdrop-filter: none !important;
+}
+
+.live-flag {
+  background: #ecfdf5 !important;
+  color: #059669 !important;
+  border: 1px solid #bbf7d0 !important;
+  padding: 4px 11px !important;
+  border-radius: 999px !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+}
+
+.clock {
+  color: var(--v3-ink-2) !important;
+  font-weight: 700 !important;
+  font-size: 13px !important;
+}
+
+/* 3. Page Visibility Rules for 5 Tabs */
+body[data-page="home"] .lede,
+body[data-page="home"] #dayStrip,
+body[data-page="home"] #dayRuler,
+body[data-page="home"] .main,
+body[data-page="home"] #pageTripsPanel {
+  display: none !important;
+}
+
+body:not([data-page="home"]) #pageHomePanel {
+  display: none !important;
+}
+
+/* 5. Pure-White Clean Cards across Today / Map / Assistant / Trips */
+.lede {
+  border-radius: 22px !important;
+  border: 1px solid var(--v3-border) !important;
+  box-shadow: var(--v3-shadow) !important;
+  background: var(--v3-surface) !important;
+}
+
+.day-strip,
+.ruler,
+.col-a,
+.panel {
+  background: var(--v3-surface) !important;
+  border: 1px solid var(--v3-border) !important;
+  box-shadow: var(--v3-shadow) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.day-strip {
+  border-radius: 18px !important;
+  padding: 10px 14px !important;
+}
+
+.day-pill {
+  background: #f1f5f9 !important;
+  color: var(--v3-ink-2) !important;
+  border: 1px solid transparent !important;
+}
+
+.day-pill.is-active {
+  background: var(--v3-blue) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 14px -4px rgba(22, 119, 255, 0.45) !important;
+}

@@ -25,6 +25,7 @@ from .schemas import Strict
 SHANGHAI = timezone(timedelta(hours=8))
 TRUSTED_DOMAINS = ('weather.com.cn', 'nmc.cn', 'cma.gov.cn')
 CACHE_POLICY = 'verified-weather-v1'
+AMAP_CACHE_POLICY = 'amap-weather-v1'
 CACHE_LIMIT = 128
 CACHE_TTL = timedelta(minutes=10)
 
@@ -281,10 +282,26 @@ class WeatherSearch:
                 return None
             record = json.loads(path.read_text(encoding='utf-8'))
             stored = source_time(record['storedAt'])
-            if (record['policy'] != CACHE_POLICY or record['key'] != list(key)
-                    or not timedelta(0) <= now - stored < CACHE_TTL):
+            if record['key'] != list(key) or not timedelta(0) <= now - stored < CACHE_TTL:
                 return None
+            policy = record.get('policy')
             result = record['result']
+            if policy == AMAP_CACHE_POLICY:
+                if (not isinstance(result, dict)
+                        or result.get('provider') != 'AMAP'
+                        or normalized_city(result.get('city', '')) != key[0]
+                        or result.get('date') != key[1]
+                        or result.get('status') != 'AVAILABLE'
+                        or result.get('sourceType') != 'WEB_SEARCH'
+                        or result.get('fetchedAt') != stored.isoformat(timespec='seconds')):
+                    return None
+                if key[2] and (result.get('conditionType') != 'FORECAST'
+                               or result.get('temperatureC') is not None
+                               or result.get('observedAt') is not None):
+                    return None
+                return stored, deepcopy(result)
+            if policy != CACHE_POLICY:
+                return None
             if (normalized_city(result['city']) != key[0] or result['date'] != key[1]
                     or result['status'] != 'AVAILABLE' or result['sourceType'] != 'WEB_SEARCH'
                     or result['fetchedAt'] != stored.isoformat(timespec='seconds')):
@@ -336,6 +353,43 @@ class WeatherSearch:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    def _write_amap_disk_cache(self, key, now, result):
+        path = self._cache_path(key)
+        if path is None:
+            return
+        temporary = None
+        try:
+            if self._cache_dir.is_symlink():
+                return
+            self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            record = {'policy': AMAP_CACHE_POLICY, 'key': list(key), 'storedAt': now.isoformat(),
+                      'result': result}
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self._cache_dir,
+                                             prefix='.weather-', suffix='.tmp', delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(record, handle, ensure_ascii=False, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+            self._prune_disk_cache()
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _store_amap_entry(self, city, entry_date, forecast_only, now, result):
+        key = (normalized_city(city), entry_date, forecast_only)
+        with self._lock:
+            self._cache[key] = (now, deepcopy(result))
+            self._cache.move_to_end(key)
+            while len(self._cache) > CACHE_LIMIT:
+                self._cache.popitem(last=False)
+            self._write_amap_disk_cache(key, now, result)
 
     def cached(self, city, target_date=None, forecast_only=False):
         now = self.clock()
@@ -445,8 +499,12 @@ class WeatherSearch:
                 forecast = forecasts[0]
                 report_dt = _parse_amap_reporttime(forecast.get('reporttime'))
                 reported_iso = report_dt.isoformat(timespec='seconds') if report_dt else now.astimezone(SHANGHAI).isoformat(timespec='seconds')
+                matched = None
                 for cast in forecast.get('casts') or []:
-                    if not isinstance(cast, dict) or cast.get('date') != target_day:
+                    if not isinstance(cast, dict):
+                        continue
+                    cast_date = (cast.get('date') or '').strip()
+                    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', cast_date):
                         continue
                     day_w = (cast.get('dayweather') or '').strip()
                     night_w = (cast.get('nightweather') or '').strip()
@@ -455,10 +513,13 @@ class WeatherSearch:
                     raw_night = cast.get('nighttemp_float') or cast.get('nighttemp')
                     if not desc or raw_day is None or raw_night is None:
                         continue
-                    t1, t2 = _bounded_temp(raw_day), _bounded_temp(raw_night)
+                    try:
+                        t1, t2 = _bounded_temp(raw_day), _bounded_temp(raw_night)
+                    except (ValueError, TypeError):
+                        continue
                     low_c, high_c = (t1, t2) if t1 <= t2 else (t2, t1)
-                    return {
-                        'city': city, 'date': target_day, 'conditionType': 'FORECAST',
+                    entry = {
+                        'city': city, 'date': cast_date, 'conditionType': 'FORECAST',
                         'temperatureC': None, 'lowC': low_c, 'highC': high_c, 'description': desc[:160],
                         'observedAt': None, 'reportedAt': reported_iso, 'reportedAtKind': 'SEARCH_SOURCE_TIME',
                         'fetchedAt': now.isoformat(timespec='seconds'), 'sourceType': 'WEB_SEARCH', 'provider': 'AMAP',
@@ -466,11 +527,27 @@ class WeatherSearch:
                         'sources': [{'title': f'{city}天气预报（高德气象）', 'url': 'https://www.amap.com/'}],
                         'notice': '高德天气接口预报资料；现场天气请以气象部门最新实测为准。',
                     }
+                    self._store_amap_entry(city, cast_date, True, now, entry)
+                    if cast_date != today_shanghai or not forecast_only:
+                        self._store_amap_entry(city, cast_date, False, now, entry)
+                    if cast_date == target_day:
+                        matched = entry
+                return matched
         except GenerationCancelled:
             raise
         except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
             return None
         return None
+
+    def home_forecast(self, city):
+        """One provider batch for the next three days. Never trigger AI search."""
+        now = self.clock()
+        today = now.astimezone(SHANGHAI).date()
+        dates = [(today + timedelta(days=n)).isoformat() for n in range(3)]
+        if not self.cached(city, dates[0], forecast_only=True):
+            self._search_amap(city, dates[0], now, forecast_only=True)
+        return [item for day in dates
+                if (item := self.cached(city, day, forecast_only=True)) and item.get('date') == day]
 
     def search(self, city, target_date=None, forecast_only=False):
         cached = self.cached(city, target_date=target_date, forecast_only=forecast_only)
@@ -481,12 +558,7 @@ class WeatherSearch:
         if self.transport is None or self.amap_transport is not None:
             amap_result = self._search_amap(city, target_day, now, forecast_only=forecast_only)
             if amap_result is not None:
-                with self._lock:
-                    key = (normalized_city(city), target_day, forecast_only)
-                    self._cache[key] = (now, deepcopy(amap_result))
-                    self._cache.move_to_end(key)
-                    while len(self._cache) > CACHE_LIMIT:
-                        self._cache.popitem(last=False)
+                self._store_amap_entry(city, target_day, forecast_only, now, amap_result)
                 return deepcopy(amap_result)
         config = settings(web=True)
         if not config['DEEPSEEK_API_KEY']:

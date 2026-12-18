@@ -122,7 +122,7 @@ test('web forecast shows a range and real weather date rather than a fabricated 
   const view=weatherView({weather:{conditionType:'FORECAST',temperatureC:99,lowC:14,highC:21,description:'多云',city:'杭州',date:'2026-11-14',sourceType:'WEB_SEARCH',provider:'DEEPSEEK',status:'AVAILABLE',appliesToItineraryDate:false},crowd:{}},{date:'2026-11-13',dataMode:'DEMO'});
   assert.match(view.weatherHTML,/温度预报/);assert.match(view.weatherHTML,/14–21/);assert.doesNotMatch(view.weatherHTML,/99/);assert.doesNotMatch(view.weatherHTML,/室外此刻/);
   assert.match(view.detailsHTML,/杭州/);assert.match(view.detailsHTML,/2026-11-14/);assert.match(view.detailsHTML,/所选行程日期不同/);assert.match(view.detailsHTML,/DEMO/);
-  assert.match(view.weatherHTML,/降水概率/);assert.match(view.weatherHTML,/未接入 \/ 待核实/);
+  assert.match(view.weatherHTML,/降水概率/);assert.match(view.weatherHTML,/暂无景区客流数据/);
 });
 test('web observation keeps separate issue and query timestamps and safely escaped HTTPS citations',()=>{
   const view=weatherView({weather:{conditionType:'OBSERVATION',temperatureC:18.5,city:'杭州<script>',date:'2026-11-14',sourceType:'WEB_SEARCH',status:'AVAILABLE',reportedAt:'2026-11-14T02:00:00Z',fetchedAt:'2026-11-14T02:05:00Z',sources:[{title:'气象<来源>',url:'https://weather.example.com/report?a=1&b=2'},{title:'坏链接',url:'javascript:alert(1)'}]}},{date:'2026-11-14'});
@@ -173,4 +173,30 @@ test('destination cards distinguish details from navigation and persisted action
   const unknown=render.timelineCardsHTML([{...stop,title:'南越王博物院（王宫展区）'}],[],{city:'广州'});
   assert.doesNotMatch(unknown,/nanyue-tomb\.jpg/);
   assert.match(unknown,/暂无实景照片/);
+});
+
+test('missing meals keep an attributed illustration in preview, saved cards and details',()=>{
+  const stop={id:'tea',title:'恒兴发茶店（博爱南路店）',kind:'MEAL',status:'PLANNED'};
+  const official=render.timelineCardsHTML([stop],[],{city:'海南'});
+  const proposal=render.timelineCardsHTML([stop],[],{city:'海南'},{preview:true});
+  for(const html of [official,proposal,render.placePhotoHTML(null,{kind:'MEAL',detail:true})]){
+    assert.match(html,/data-scene="tea"/);
+    assert.match(html,/餐饮示意图/);
+    assert.doesNotMatch(html,/data-place-photo|data-photo-existing/);
+  }
+  assert.match(official,/data-photo-lookup="tea"/);
+  assert.doesNotMatch(proposal,/data-photo-lookup/);
+  const working=render.placePhotoHTML({src:'/pic.jpg',label:'test'},{kind:'MEAL'});
+  assert.match(working,/data-scene="tea" hidden/);
+});
+
+test('condition tiles preserve measured zero values and distinguish missing crowd',()=>{
+  const weather={conditionType:'FORECAST',lowC:0,highC:5,description:'小雨',rainProbability:0,rainSource:'Open-Meteo'};
+  const view=weatherView({weather});
+  assert.match(view.weatherHTML,/0<small>%/);
+  assert.match(view.weatherHTML,/天气状况/);
+  assert.match(view.weatherHTML,/Open-Meteo/);
+  const known=weatherView({weather,crowd:{value:0}});
+  assert.match(known.weatherHTML,/客流/);
+  assert.doesNotMatch(known.weatherHTML,/暂无景区客流数据/);
 });

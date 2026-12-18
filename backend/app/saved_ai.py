@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 import json
+import logging
 from pathlib import Path
 from threading import Event, RLock
 from uuid import uuid4
@@ -81,8 +82,17 @@ class SavedAI:
         with self._files:
             temporary=self.root/(uuid4().hex+'.tmp')
             try:
-                temporary.write_text(content,encoding='utf-8');temporary.replace(self._path(key))
-            finally:temporary.unlink(missing_ok=True)
+                temporary.write_text(content,encoding='utf-8')
+                temporary.replace(self._path(key))
+            except OSError:
+                logging.getLogger(__name__).warning('Unable to persist AI cache', exc_info=True)
+                # A proposal is already committed in the database at this point.
+                return {**deepcopy(result),'cached':False,'saved':bool(result.get('proposalId'))}
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    logging.getLogger(__name__).warning('Unable to clean temporary cache file')
         return {**deepcopy(result),'cached':False,'saved':True,'savedAt':record['savedAt']}
 
     def discard(self,key):

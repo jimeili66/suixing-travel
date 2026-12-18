@@ -201,3 +201,9 @@ def store_document(db: Session, row: Trip, document: dict):
 def revision_view(revision: Revision):
     return {'id': revision.id, 'version': revision.version, 'displayLabel': revision.label, 'reason': revision.reason,
             'actor': revision.actor, 'createdAt': revision.created_at, 'changes': revision.changes}
+
+class TripOrganizer(Base):
+    __tablename__ = 'trip_organizers'
+    trip_id: Mapped[str] = mapped_column(ForeignKey('trips.id', ondelete='CASCADE'), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    data: Mapped[dict] = mapped_column(JSON)

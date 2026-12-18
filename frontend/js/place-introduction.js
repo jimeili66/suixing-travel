@@ -20,7 +20,7 @@ export function placeIntroductionHTML({status='LOADING',context={},result,messag
   const selected=`<p class="place-introduction-identity"><b>${e(context.placeName || '所选地点')}</b>${context.city?`<span>${e(context.city)}</span>`:''}</p>`;
   if(status==='LOADING')return `${selected}<p class="place-introduction-status" role="status" aria-live="polite">正在联网查询地点介绍，请稍候…</p><div class="route-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>`;
   if(status==='ERROR')return `${selected}<p class="place-introduction-status place-introduction-error" role="alert">${e(message || '地点介绍查询失败，请稍后重试。')}</p>${retry}`;
-  const metadata=`<p class="place-introduction-meta">DeepSeek 联网查询 · AI整理${result?.cached?' · 已缓存资料':''}<br>查询时间（北京时间）：${e(timestamp(result?.generatedAt))}</p>${result?.notice?`<p class="place-introduction-notice">${e(result.notice)}</p>`:''}`;
+  const metadata=`<p class="place-introduction-meta">联网资料 · AI整理${result?.cached?' · 已缓存资料':''}<br>查询时间（北京时间）：${e(timestamp(result?.generatedAt))}</p>${result?.notice?`<p class="place-introduction-notice">${e(result.notice)}</p>`:''}`;
   if(status==='NOT_FOUND')return `${selected}<p class="place-introduction-status" role="status">${e(result?.reason || '未找到可核验的地点介绍。')}</p>${metadata}${retry}`;
   const highlights=list(result?.highlights),tips=list(result?.visitTips);
   const sources=(Array.isArray(result?.sources)?result.sources:[]).map(source=>({title:source?.title,url:safePlaceSourceURL(source?.url)})).filter(source=>source.url);

@@ -217,3 +217,14 @@ def test_cancelled_http_generation_never_persists_or_overwrites_immediate_retry(
     finally:
         server.should_exit=True
         thread.join(timeout=3)
+
+
+def test_cache_disk_failure_does_not_lose_database_proposal(tmp_path, monkeypatch):
+    from pathlib import Path
+    service = cache_class()(tmp_path)
+    key = ('trip', '2030-01-01', 1, 'ITINERARY')
+    def denied(*args, **kwargs):
+        raise PermissionError('mock read-only cache')
+    monkeypatch.setattr(Path, 'write_text', denied)
+    stored = service.put(key, dict(tripId='trip', date=key[1], baseVersion=1, proposalId='p'))
+    assert stored['proposalId']=='p' and not stored['cached']

@@ -9,18 +9,19 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from . import providers, schemas, deepseek, itinerary
+from . import providers, schemas, deepseek, itinerary, assistant
 from .database import ROOT, LoginSession, User, Trip, Member, Simulation, ChangeEvent, Revision, TicketAsset, ident, make_database, migrate, revision_view, utcnow
 from .planner import build_dashboard, effective_now, parse_change, simulate, validate_trip, validate_restoration
 from .security import Limiter, hash_password, hash_token, new_session, valid_expiry, verify_password
@@ -35,6 +36,7 @@ from .place_introductions import PlaceIntroductionSearch, install_introduction_a
 from .place_photos import PlacePhotos, install_place_photo_api
 from .time_preview import install_time_preview_api
 from .saved_ai import SavedAI
+from .trip_export import export_trip_ics
 
 SHANGHAI = timezone(timedelta(hours=8))
 DEFAULT_PREFS = {'maxWalkMeters': 12000, 'budgetCents': None, 'pace': 'NORMAL', 'travelModes': ['WALK', 'TRANSIT', 'DRIVE'], 'restMinutes': 15, 'arrivalBufferMinutes': 20}
@@ -54,7 +56,7 @@ def load_environment():
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=None, allowed_origins=None, map_proxy_transport=None, deepseek_transport=None, weather_transport=None, hero_transport=None, introduction_transport=None, route_transport=None, ai_total_timeout=None):
+def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=None, allowed_origins=None, map_proxy_transport=None, deepseek_transport=None, weather_transport=None, amap_weather_transport=None, hero_transport=None, introduction_transport=None, route_transport=None, ai_total_timeout=None):
     load_environment()
     ai_budget = deepseek.TOTAL_GENERATION_TIMEOUT_SECONDS if ai_total_timeout is None else max(0.05, float(ai_total_timeout))
     production = os.environ.get('APP_ENV', 'development') == 'production'
@@ -70,7 +72,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     origins = allowed_origins or os.environ.get('ALLOWED_ORIGINS', 'http://127.0.0.1:8001,http://127.0.0.1:8000,http://127.0.0.1:8765').split(',')
     admin_ids = {value.strip() for value in os.environ.get('ADMIN_USER_IDS', '').split(',') if value.strip()}
     limiter = Limiter()
-    weather_search = WeatherSearch(transport=weather_transport if weather_transport is not None else deepseek_transport,cache_dir=data_dir/'weather-search')
+    weather_search = WeatherSearch(transport=weather_transport if weather_transport is not None else deepseek_transport,cache_dir=data_dir/'weather-search',amap_transport=amap_weather_transport)
     saved_ai = SavedAI(data_dir/'saved-ai')
     travel_times = TravelTimes(data_dir/'travel-times',transport=route_transport)
     hero_images = HeroImageSearch(data_dir / 'hero-images', transport=hero_transport)
@@ -213,8 +215,18 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             fail(409, '行程版本已经变化，请刷新后重试', 'VERSION_CONFLICT')
         return row, read_scoped(db, row, role)
 
+    def weather_target_date(selected_date):
+        today = weather_search.clock().astimezone(SHANGHAI).date()
+        try:
+            delta = (date.fromisoformat(selected_date) - today).days
+        except ValueError:
+            return None
+        return selected_date if 0 <= delta <= 3 else None
+
     def trip_conditions(value, selected_date):
-        current = weather_search.cached(value['city'])
+        current = (weather_search.cached(value['city'], target_date=selected_date)
+                   or weather_search.cached(value['city'], target_date=selected_date, forecast_only=True)
+                   or weather_search.cached(value['city']))
         result = ({'weather': current, 'crowd': {'value': None, 'sourceType': 'UNKNOWN', 'status': 'UNAVAILABLE'}, 'warnings': []}
                   if current else providers.conditions(value, selected_date))
         if current:
@@ -225,7 +237,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                 result['warnings'].append({'code': 'WEATHER_DIFFERENT_DATE', 'message': f'天气对应实际今天{current["date"]}，所选行程日期为{selected_date}，不可当作行程当日实况。'})
         elif deepseek.capability()['available'] and result['weather']['sourceType'] != 'PROVIDER':
             result['weather'] = {'temperatureC': None, 'description': None, 'rainProbability': None, 'sourceType': 'UNKNOWN', 'status': 'UNAVAILABLE', 'queryState': 'NOT_QUERIED', 'fetchedAt': None, 'reportedAt': None}
-            result['warnings'] = [{'code': 'WEATHER_NOT_QUERIED', 'message': '点击查询实时天气或AI攻略，通过DeepSeek联网获取实际今日资料。'}]
+            result['warnings'] = [{'code': 'WEATHER_NOT_QUERIED', 'message': '点击查询实时天气或AI攻略，获取最新天气资料。'}]
         return result
 
     def commit_change(db, row, doc, expected, user, reason, changes=None):
@@ -233,6 +245,38 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         db.commit()
         result['role'] = 'OWNER' if row.owner_id == user.id else 'EDITOR'
         return result
+
+    from .database import TripOrganizer
+    from sqlalchemy import update
+
+    @app.get('/api/trips/{trip_id}/organizer')
+    def get_organizer(trip_id: str, user=Depends(current_user), db=Depends(db_dependency)):
+        access(db, trip_id, user)
+        row = db.get(TripOrganizer, trip_id)
+        return ok(dict(row.data, version=row.version) if row else schemas.Organizer().model_dump())
+
+    @app.post('/api/trips/{trip_id}/organizer')
+    def save_organizer(trip_id: str, body: schemas.Organizer, user=Depends(current_user), db=Depends(db_dependency)):
+        trip, _ = access(db, trip_id, user, ['OWNER', 'EDITOR'])
+        if trip.data.get('status') == 'ARCHIVED':
+            fail(422, '已归档行程只能查看')
+        data = body.model_dump(mode='json', exclude={'version'})
+        version = body.version + 1
+        conflict = '记录已更新，请重新打开后再编辑'
+        if body.version:
+            result = db.execute(update(TripOrganizer).where(
+                TripOrganizer.trip_id == trip_id, TripOrganizer.version == body.version
+            ).values(data=data, version=version))
+            if result.rowcount != 1:
+                fail(409, conflict)
+        else:
+            db.add(TripOrganizer(trip_id=trip_id, version=version, data=data))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            fail(409, conflict)
+        return ok(dict(data, version=version))
 
     @app.get('/api/health')
     def health():
@@ -325,6 +369,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             value = read_scoped(db, row, member.role)
             summary = {k: v for k, v in value.items() if k != 'days'}
             summary['dates'] = [d['date'] for d in value['days']]
+            summary['completedStops'] = sum(s.get('status') == 'COMPLETED' for d in value['days'] for s in d['stops'])
             result.append(summary)
         return ok(result)
 
@@ -336,8 +381,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
     def restore_deleted_trip(trip_id: str, body: schemas.Versioned, user=Depends(current_user), db=Depends(db_dependency)):
         return ok(set_trip_deleted(db, trip_id, user, body.expectedVersion, False))
 
-    @app.post('/api/trips')
-    def create_trip(body: schemas.NewTrip, user=Depends(current_user), db=Depends(db_dependency)):
+    def blank_trip(body, user):
         prefs = {**copy.deepcopy(DEFAULT_PREFS), **(user.preferences or {})}
         if body.preferences:
             prefs.update(body.preferences.model_dump(exclude_unset=True))
@@ -349,8 +393,15 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         value = {'id': ident(), 'title': body.title.strip(), 'city': body.city.strip(), 'adcode': body.adcode,
                  'contextMode': body.contextMode, 'timezone': 'Asia/Shanghai', 'startDate': body.startDate.isoformat(), 'endDate': body.endDate.isoformat(),
                  'status': 'ACTIVE', 'version': 1, 'displayLabel': 'v1', 'dataMode': 'LIVE', 'demoNow': None, 'preferences': prefs, 'days': days}
-        row = new_trip(db, user, value)
+        return value
+
+    @app.post('/api/trips')
+    def create_trip(body: schemas.NewTrip, user=Depends(current_user), db=Depends(db_dependency)):
+        row = new_trip(db, user, blank_trip(body, user))
         return ok(read_scoped(db, row))
+
+    from .home_routes import install_home_routes
+    prepare_plan = install_home_routes(app, current_user, db_dependency, limiter, blank_trip, travel_times, ok, checked_trip)
 
     @app.get('/api/trips/{trip_id}')
     def get_trip(trip_id: str, user=Depends(current_user), db=Depends(db_dependency)):
@@ -362,6 +413,113 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         row, value = checked_trip(db, trip_id, user, body.expectedVersion, ['OWNER'])
         value.update(body.model_dump(exclude_unset=True, exclude={'expectedVersion'}))
         return ok(commit_change(db, row, value, body.expectedVersion, user, '修改行程'))
+
+    @app.patch('/api/trips/{trip_id}/date-range')
+    def patch_trip_date_range(trip_id: str, body: schemas.TripDateRange, user=Depends(current_user), db=Depends(db_dependency)):
+        row, value = checked_trip(db, trip_id, user, body.expectedVersion, ['OWNER', 'EDITOR'])
+        updated = copy.deepcopy(value)
+        old_days = updated.get('days') or []
+        new_dates, cursor = [], body.startDate
+        while cursor <= body.endDate:
+            new_dates.append(cursor)
+            cursor += timedelta(days=1)
+
+        def shift_ts(ts_val, delta_days):
+            if not ts_val or delta_days == 0:
+                return ts_val
+            dt = datetime.fromisoformat(str(ts_val).replace('Z', '+00:00'))
+            return iso(dt + timedelta(days=delta_days))
+
+        new_days = []
+        for idx, target_date in enumerate(new_dates):
+            if idx < len(old_days):
+                day_copy = copy.deepcopy(old_days[idx])
+                old_date = date.fromisoformat(day_copy['date'])
+                delta = (target_date - old_date).days
+                day_copy['date'] = target_date.isoformat()
+                day_copy['startAt'] = shift_ts(day_copy.get('startAt'), delta)
+                day_copy['endAt'] = shift_ts(day_copy.get('endAt'), delta)
+                for stop in day_copy.get('stops') or []:
+                    for field_name in ('plannedStartAt', 'plannedEndAt', 'arrivalDeadline', 'forecastEndAt', 'actualStartAt', 'actualEndAt'):
+                        if stop.get(field_name):
+                            stop[field_name] = shift_ts(stop[field_name], delta)
+                new_days.append(day_copy)
+            else:
+                new_days.append({
+                    'id': ident(), 'date': target_date.isoformat(),
+                    'startAt': iso(datetime.combine(target_date, datetime.min.time().replace(hour=9), SHANGHAI)),
+                    'endAt': iso(datetime.combine(target_date, datetime.min.time().replace(hour=21), SHANGHAI)),
+                    'startLocation': None, 'endLocation': None, 'stops': [], 'legs': [],
+                })
+        updated['startDate'] = body.startDate.isoformat()
+        updated['endDate'] = body.endDate.isoformat()
+        updated['days'] = new_days
+        validate_formal(updated)
+        reason = f'调整行程日期为 {updated["startDate"]} 至 {updated["endDate"]}（共 {len(new_days)} 天）'
+        return ok(commit_change(db, row, updated, body.expectedVersion, user, reason))
+
+    @app.post('/api/trips/{trip_id}/import-guide')
+    async def import_guide_parse(trip_id: str, body: schemas.GuideImportParseRequest, user=Depends(current_user), db=Depends(db_dependency)):
+        from .travel_extras import parse_guide_text
+        _, value = checked_trip(db, trip_id, user, roles=['OWNER', 'EDITOR'])
+        if not limiter.allowed((user.id, 'import-guide'), 10):
+            fail(429, '解析攻略过于频繁，请稍后再试')
+        snapshot = copy.deepcopy(value)
+        db.close()
+        try:
+            parsed = await asyncio.to_thread(parse_guide_text, snapshot, body.text)
+        except GuideError as error:
+            fail(error.status, error.message, error.code)
+        return ok(parsed)
+
+    @app.post('/api/trips/{trip_id}/import-guide/apply')
+    def import_guide_apply(trip_id: str, body: schemas.GuideImportApplyRequest, user=Depends(current_user), db=Depends(db_dependency)):
+        from .travel_extras import apply_imported_days
+        row, value = checked_trip(db, trip_id, user, body.expectedVersion, ['OWNER', 'EDITOR'])
+        updated = apply_imported_days(copy.deepcopy(value), body.days, mode=body.mode)
+        validate_formal(updated)
+        total = sum(len(d.get('stops') or []) for d in body.days)
+        return ok(commit_change(db, row, updated, body.expectedVersion, user, f'从攻略文本导入 {total} 个景点'))
+
+    @app.post('/api/trips/{trip_id}/packing-list/generate')
+    async def packing_list_generate(trip_id: str, body: schemas.PackingListRequest, user=Depends(current_user), db=Depends(db_dependency)):
+        from .travel_extras import generate_packing_list
+        _, value = checked_trip(db, trip_id, user)
+        if not limiter.allowed((user.id, 'packing-list'), 10):
+            fail(429, '生成打包清单过于频繁，请稍后再试')
+        target_date = body.date or value.get('startDate')
+        cond = trip_conditions(value, target_date) if target_date else {}
+        weather = cond.get('weather') if isinstance(cond, dict) else None
+        snapshot = copy.deepcopy(value)
+        db.close()
+        result = await asyncio.to_thread(generate_packing_list, snapshot, weather)
+        return ok(result)
+
+    @app.get('/api/trips/{trip_id}/stops/{stop_id}/nearby-food')
+    async def stop_nearby_food(trip_id: str, stop_id: str, user=Depends(current_user), db=Depends(db_dependency)):
+        from .travel_extras import search_nearby_food
+        _, value = checked_trip(db, trip_id, user)
+        target_stop = None
+        for d in value.get('days') or []:
+            for s in d.get('stops') or []:
+                if s.get('id') == stop_id:
+                    target_stop = s
+                    break
+            if target_stop:
+                break
+        if not target_stop:
+            fail(404, '未找到对应景点节点')
+        place = target_stop.get('place') or {}
+        place_name = place.get('name') or target_stop.get('title') or value.get('city') or ''
+        lon = place.get('lon') if target_stop.get('sourceType') != 'MOCK' else None
+        lat = place.get('lat') if target_stop.get('sourceType') != 'MOCK' else None
+        city = value.get('city') or ''
+        db.close()
+        try:
+            result = await asyncio.to_thread(search_nearby_food, city, place_name, lon=lon, lat=lat)
+        except GuideError as error:
+            fail(error.status, error.message, error.code)
+        return ok(result)
 
     @app.post('/api/trips/{trip_id}/reschedule')
     def reschedule(trip_id:str,body:schemas.RescheduleRequest,user=Depends(current_user),db=Depends(db_dependency)):
@@ -384,7 +542,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
 
     def ai_conditions(value, selected_date):
         try:
-            weather_search.search(value['city'])
+            weather_search.search(value['city'], target_date=weather_target_date(selected_date))
             return trip_conditions(value, selected_date)
         except deepseek.GuideError as error:
             if error.code in ('DEEPSEEK_AUTH_FAILED', 'DEEPSEEK_BALANCE_LOW', 'AI_GENERATION_CANCELLED'):
@@ -396,6 +554,25 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             result['warnings'].append({'code': error.code, 'message': error.message})
             return result
 
+    def other_days_only(db, trip_id, base, version, selected_date):
+        # Only an uninterrupted sequence of explicit adoptions on other dates is safe.
+        if not 0 < version - base <= 14:
+            return False
+        changes = db.scalars(select(Revision.changes).where(
+            Revision.trip_id == trip_id, Revision.version > base, Revision.version <= version)).all()
+        return len(changes) == version-base and all(
+            len(items)==1 and items[0].get('type')=='AI_ITINERARY'
+            and items[0].get('date') and items[0]['date']!=selected_date for items in changes)
+
+    def usable_preview(db, proposal, value, selected_date):
+        if not proposal or proposal.trip_id != value['id'] or proposal.data.get('kind')!='AI_ITINERARY':
+            return False
+        if proposal.data.get('date') != selected_date or proposal.state not in ('READY','STALE'):
+            return False
+        if proposal.base_version == value['version']:
+            return proposal.state == 'READY'
+        return other_days_only(db, value['id'], proposal.base_version, value['version'], selected_date)
+
     def saved_result(value,selected_date,kind,db):
         key=(value['id'],selected_date,value['version'],kind)
         result=saved_ai.get(key)
@@ -405,12 +582,14 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             # Earlier versions already persisted AI proposals in the database.
             # Reuse those paid-for results as well, including a just-adopted day.
             proposals=db.scalars(select(Simulation).where(Simulation.trip_id==value['id'],
-                Simulation.state.in_(['READY','ADOPTED'])).order_by(Simulation.created_at.desc()))
+                Simulation.state.in_(['READY','ADOPTED','STALE']), Simulation.base_version>=value['version']-14).order_by(Simulation.created_at.desc()))
             for proposal in proposals:
                 data=proposal.data
                 if data.get('kind')!='AI_ITINERARY' or data.get('date')!=selected_date:continue
                 restored=copy.deepcopy(data.get('proposal') or {})
-                if proposal.state=='READY' and proposal.base_version==value['version'] and kind=='ITINERARY':
+                if kind=='GUIDE' and restored.get('provider')=='LOCAL':continue
+                if kind=='ITINERARY' and not day['stops'] and usable_preview(db,proposal,value,selected_date):
+                    restored['baseVersion']=value['version']
                     restored['proposalId']=proposal.id
                 elif proposal.state=='ADOPTED' and proposal.adopted_version==value['version'] and day['stops']:
                     restored.update(baseVersion=value['version'],isProposal=False,stops=copy.deepcopy(day['stops']),legs=copy.deepcopy(day['legs']))
@@ -420,14 +599,12 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                     saved_ai.put(key,restored);result=saved_ai.get(key);break
         if result is None and day['stops']:
             alternative=saved_ai.get((*key[:3],'GUIDE' if kind=='ITINERARY' else 'ITINERARY'))
-            if alternative and not alternative.get('isProposal'):
+            if alternative and alternative.get('provider')!='LOCAL' and not alternative.get('isProposal'):
                 result=({**alternative,'isProposal':False,'stops':copy.deepcopy(day['stops']),'legs':copy.deepcopy(day['legs'])}
                         if kind=='ITINERARY' else alternative)
         if result and result.get('isProposal'):
             proposal=db.get(Simulation,result.get('proposalId'))
-            if (not proposal or proposal.trip_id!=value['id'] or proposal.state!='READY'
-                    or proposal.base_version!=value['version'] or proposal.data.get('kind')!='AI_ITINERARY'
-                    or proposal.data.get('date')!=selected_date):
+            if day['stops'] or not usable_preview(db,proposal,value,selected_date):
                 saved_ai.discard(key);return None
             result['timeExpired']=itinerary.proposal_expired(value,result)
         return result
@@ -491,18 +668,30 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                                 fail(422, '当天预设时间已过，请先设置未来出行日期。', 'AI_SCHEDULE_EXPIRED')
                         if not deepseek.capability()['available']:
                             fail(503, '请先配置AI接口。' if kind == 'ITINERARY' else '请在本地配置AI接口后重试。', 'DEEPSEEK_NOT_CONFIGURED')
-                        if not limiter.allowed((user.id, 'ai-guide'), 4):
-                            fail(429, 'AI攻略每分钟最多生成4次，请稍后重试。', 'AI_GUIDE_RATE_LIMITED')
-                        return latest, None
+                        if not limiter.allowed((user.id, 'ai-guide'), 20):
+                            fail(429, 'AI攻略每分钟最多生成20次，请稍后重试。', 'AI_GUIDE_RATE_LIMITED')
+                        return latest, existing
 
                 latest, existing = await asyncio.to_thread(preflight)
-                if existing is not None:
+                if existing is not None and not body.refresh:
                     saved_ai.finish_flight_cached(key, flight, existing)
                     return ok(existing)
 
-                def run_work():
-                    with deepseek.generation_deadline(ai_budget, cancel_event=flight.cancelled):
-                        return generate_fn(latest)
+                blank = kind == 'ITINERARY' and not next(d for d in latest['days'] if d['date']==selected_date)['stops']
+                budget = min(ai_budget, 42.0 if blank else 55.0)
+                drafts = []
+                async def run_work():
+                    with deepseek.generation_deadline(budget, cancel_event=flight.cancelled):
+                        if not blank:
+                            return await asyncio.to_thread(generate_fn, latest)
+                        try:
+                            conditions = await asyncio.wait_for(
+                                asyncio.to_thread(ai_conditions, latest, selected_date), timeout=3.0)
+                        except asyncio.TimeoutError:
+                            conditions = {'weather': {'status':'UNAVAILABLE', 'sourceType':'UNKNOWN'}, 'warnings':[]}
+                        if flight.cancelled.is_set():
+                            raise deepseek.GenerationCancelled()
+                        return await asyncio.to_thread(generate_fn, latest, conditions, drafts.append)
 
                 done_flag = False
                 async def watch_disconnect():
@@ -514,12 +703,29 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
 
                 watcher = asyncio.create_task(watch_disconnect())
                 try:
-                    result = await asyncio.to_thread(run_work)
+                    try:
+                        result = await asyncio.wait_for(run_work(), budget)
+                    except asyncio.TimeoutError as exc:
+                        raise deepseek.GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 攻略生成超时，原有行程未变化。') from exc
                 except deepseek.GenerationCancelled:
                     saved_ai.cancel_flight(key, flight)
                     return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
                 except deepseek.GuideError as error:
-                    fail(error.status, error.message, error.code)
+                    if not blank or error.code not in ('DEEPSEEK_TIMEOUT', 'DEEPSEEK_UNAVAILABLE', 'DEEPSEEK_RATE_LIMITED', 'AI_ITINERARY_INVALID', 'AI_TRAVEL_UNAVAILABLE'):
+                        fail(error.status, error.message, error.code)
+                    if flight.cancelled.is_set() or await request.is_disconnected():
+                        saved_ai.cancel_flight(key, flight)
+                        return error_response(499, 'AI_GENERATION_CANCELLED', '已取消本次生成。')
+                    if existing and existing.get('timeExpired'):
+                        existing = None
+                    result = existing or (drafts[0] if drafts else itinerary.backup_route(latest, selected_date))
+                    logging.getLogger(__name__).warning('Empty itinerary %s, recovery=%s', error.code,
+                                                       'cached' if existing else 'draft' if drafts else 'local' if result else 'none')
+                    if not result:
+                        fail(error.status, error.message, error.code)
+                    if existing:
+                        saved_ai.finish_flight_cached(key, flight, existing)
+                        return ok({**existing, 'cached': True, 'refreshFailed': True})
                 finally:
                     done_flag = True
                     watcher.cancel()
@@ -535,12 +741,15 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                 def commit_work():
                     def persist_proposal(res):
                         with session_factory() as db:
-                            checked_trip(db, trip_id, user, body.expectedVersion, roles)
+                            row, _ = access(db, trip_id, user, roles)
+                            if row.version != body.expectedVersion and not (
+                                    blank and other_days_only(db, trip_id, body.expectedVersion, row.version, selected_date)):
+                                fail(409, '行程版本已经变化，请刷新后重试', 'VERSION_CONFLICT')
                             if kind == 'ITINERARY' and res.get('isProposal'):
                                 proposal_id = ident()
                                 res['proposalId'] = proposal_id
                                 db.add(Simulation(id=proposal_id, trip_id=trip_id, actor_id=user.id,
-                                                  base_version=body.expectedVersion, state='READY',
+                                                  base_version=body.expectedVersion, state='READY' if row.version==body.expectedVersion else 'STALE',
                                                   data={'kind': 'AI_ITINERARY', 'date': selected_date, 'proposal': res}))
                                 db.commit()
                         return res
@@ -567,8 +776,8 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         selected_date=day_date.isoformat()
         return await execute_ai_generation(
             request, user, trip_id, selected_date, body, 'ITINERARY', ['OWNER', 'EDITOR'],
-            lambda value: itinerary.generate_itinerary(value, selected_date, ai_conditions(value, selected_date), transport=deepseek_transport,
-                                                       travel_times=travel_times.for_day),
+            lambda value, conditions=None, on_draft=None: itinerary.generate_itinerary(value, selected_date, conditions or ai_conditions(value, selected_date), transport=deepseek_transport,
+                                                       travel_times=travel_times.for_day, on_draft=on_draft),
         )
 
     @app.post('/api/trips/{trip_id}/days/{day_date}/ai-itinerary/{proposal_id}/apply')
@@ -583,7 +792,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                 revision = db.scalar(select(Revision).where(Revision.trip_id == trip_id, Revision.version == row.version))
                 return ok({'trip': value, 'revision': revision_view(revision)})
             fail(409, '该建议已保存，之后行程又有变化，请刷新。', 'VERSION_CONFLICT')
-        if proposal.state != 'READY' or row.version != body.expectedVersion or proposal.base_version != row.version:
+        if row.version != body.expectedVersion or not usable_preview(db, proposal, value, day_date.isoformat()):
             fail(409, '行程已变化，请重新生成。', 'VERSION_CONFLICT')
         if itinerary.proposal_expired(value,proposal.data['proposal']):
             fail(422,'该建议的出发时间已过，请先重新安排时间或重新生成；已生成的攻略仍会保留。','AI_PROPOSAL_TIME_EXPIRED')
@@ -593,7 +802,8 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         day['stops'] = copy.deepcopy(proposal.data['proposal']['stops'])
         day['legs'] = copy.deepcopy(proposal.data['proposal']['legs'])
         validate_formal(value)
-        saved, revision = save_trip(db, row, value, body.expectedVersion, user, '保存AI生成的今日行程', [{'type': 'AI_ITINERARY', 'description': '用户保存AI生成建议，地点及交通待核实。'}])
+        reason = '保存备用路线' if proposal.data['proposal'].get('provider') == 'LOCAL' else '保存AI生成的今日行程'
+        saved, revision = save_trip(db, row, value, body.expectedVersion, user, reason, [{'type': 'AI_ITINERARY', 'date': day_date.isoformat(), 'description': reason+'，地点及交通待核实。'}])
         proposal.state, proposal.adopted_version = 'ADOPTED', saved['version']
         db.commit()
         # Adoption must not discard the already-paid-for guide at the new version.
@@ -601,10 +811,30 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                  'stops':copy.deepcopy(day['stops']),'legs':copy.deepcopy(day['legs']),
                  'notice':'已保存到今日行程，地点开放及实际交通仍需核实。'}
         adopted.pop('proposalId',None)
-        for kind in ('ITINERARY','GUIDE'):
+        for kind in (('ITINERARY',) if adopted.get('provider')=='LOCAL' else ('ITINERARY','GUIDE')):
             saved_ai.put((trip_id,day_date.isoformat(),saved['version'],kind),adopted)
         saved['role'] = 'OWNER'
         return ok({'trip': saved, 'revision': revision_view(revision)})
+
+    @app.get('/api/trips/{trip_id}/days/{day_date}/rain')
+    def daily_rain(trip_id: str, day_date: date, user=Depends(current_user), db=Depends(db_dependency)):
+        from .rain import trip_rain
+        _, value = checked_trip(db, trip_id, user)
+        day = next((d for d in value['days'] if d['date'] == day_date.isoformat()), None)
+        if not day:
+            fail(404, '所选日期不在行程中')
+        if not limiter.allowed((user.id, 'daily-rain'), 30):
+            fail(429, '查询过于频繁')
+        db.close()
+        return ok(trip_rain(day, datetime.now(SHANGHAI).date(), value['city']))
+
+    @app.get('/api/home/forecast')
+    def home_forecast(city: str = Query(min_length=1, max_length=40), user=Depends(current_user)):
+        if not city.strip():
+            fail(422, '请选择目的地')
+        if not limiter.allowed((user.id, 'home-forecast'), 20):
+            fail(429, '天气查询过于频繁')
+        return ok(weather_search.home_forecast(city.strip()))
 
     @app.post('/api/trips/{trip_id}/days/{day_date}/weather-search')
     def search_weather(trip_id: str, day_date: date, body: schemas.Versioned, user=Depends(current_user), db=Depends(db_dependency)):
@@ -616,7 +846,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             fail(429, '天气每分钟最多查询4次，请稍后重试。', 'WEATHER_RATE_LIMITED')
         db.rollback()
         try:
-            weather_search.search(value['city'])
+            weather_search.search(value['city'], target_date=weather_target_date(selected_date))
         except deepseek.GuideError as error:
             fail(error.status, error.message, error.code)
         db.expire_all()
@@ -776,7 +1006,43 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
         _, value = checked_trip(db, trip_id, user, roles=['OWNER', 'EDITOR'])
         if not limiter.allowed((user.id, 'parse'), 15):
             fail(429, '解析较频繁，请稍后重试')
-        return ok(providers.assisted_parse(body.text, value, body.date.isoformat()))
+        return ok(providers.assisted_parse(body.text, value, body.date.isoformat(), transport=deepseek_transport))
+
+    @app.post('/api/trips/{trip_id}/assistant')
+    async def trip_assistant(trip_id: str, body: schemas.AssistantRequest, user=Depends(current_user), db=Depends(db_dependency)):
+        _, value = checked_trip(db, trip_id, user)
+        selected_date = body.date.isoformat()
+        if not any(d['date'] == selected_date for d in value['days']):
+            fail(404, '所选日期不在行程中', 'DAY_NOT_FOUND')
+        if not limiter.allowed((user.id, 'assistant'), 12):
+            fail(429, 'AI 助手对话较频繁，请稍后重试。', 'ASSISTANT_RATE_LIMITED')
+        cached_weather = (weather_search.cached(value['city'], target_date=selected_date)
+                          or weather_search.cached(value['city'], target_date=selected_date, forecast_only=True)
+                          or weather_search.cached(value['city']))
+        history = [item.model_dump() for item in body.history]
+        db.rollback()
+        try:
+            result = await asyncio.to_thread(
+                assistant.ask_assistant,
+                value,
+                selected_date,
+                body.text,
+                history=history,
+                weather=cached_weather,
+                transport=deepseek_transport,
+            )
+        except deepseek.GuideError as error:
+            fail(error.status, error.message, error.code)
+        plan = result.get('suggestedAction') or {}
+        if plan.get('type') == 'PLAN_TRIP':
+            owner = user.id
+            fresh = blank_trip(schemas.NewTrip(title=f"{plan['city']}{len(plan['days'])}日游",
+                city=plan['city'], startDate=plan['startDate'], endDate=plan['endDate']), user)
+            db.rollback()
+            action = await asyncio.to_thread(prepare_plan, owner, value, plan, fresh)
+            result['suggestedAction'] = action
+            result['reply'] = action.pop('summary')
+        return ok(result)
 
     @app.post('/api/trips/{trip_id}/simulations')
     def simulation(trip_id: str, body: schemas.SimulationRequest, user=Depends(current_user), db=Depends(db_dependency)):
@@ -787,7 +1053,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
             fail(429, '推演较频繁，请稍后重试')
         scenario, parameters, interpretation_mode = body.scenario, body.parameters, 'RULE'
         if scenario == 'CUSTOM':
-            parsed = providers.assisted_parse(str(parameters.get('text', '')), value, body.date.isoformat())
+            parsed = providers.assisted_parse(str(parameters.get('text', '')), value, body.date.isoformat(), transport=deepseek_transport)
             if parsed['status'] == 'READY':
                 scenario, parameters, interpretation_mode = parsed['scenario'], parsed['parameters'], parsed['mode']
         result = simulate(value, body.date.isoformat(), scenario, parameters)
@@ -986,8 +1252,17 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                             headers={'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'"})
 
     @app.get('/api/trips/{trip_id}/export')
-    def export(trip_id: str, user=Depends(current_user), db=Depends(db_dependency)):
+    def export(trip_id: str, format: Literal['text', 'ics'] = 'text', date: date | None = None, user=Depends(current_user), db=Depends(db_dependency)):
         _, value = checked_trip(db, trip_id, user)
+        if format == 'ics':
+            day_filter = date.isoformat() if date else None
+            if day_filter and not any(d['date'] == day_filter for d in value['days']):
+                fail(404, '所选日期不在行程中', 'DAY_NOT_FOUND')
+            ics_body = export_trip_ics(value, day_date=day_filter)
+            safe_id = ''.join(ch for ch in trip_id[:8] if ch.isalnum() or ch in ('-', '_')) or 'trip'
+            filename = f'suixing-{safe_id}{"-" + day_filter if day_filter else ""}.ics'
+            return Response(content=ics_body.encode('utf-8'), media_type='text/calendar; charset=utf-8',
+                            headers={'Content-Disposition': f'attachment; filename="{filename}"', 'Cache-Control': 'no-store'})
         lines = [value['title'], f"{value['city']} · {value['timezone']} · {value['displayLabel']}"]
         if value['dataMode'] == 'DEMO':
             lines.append('【虚构演示数据，不用于真实导航或票务】')

@@ -1,5 +1,5 @@
 const license4='https://creativecommons.org/licenses/by-sa/4.0/';
-const records=[
+export const records=[
   {city:'广州',names:['南越王博物院王墓展区','南越王墓博物馆','西汉南越王博物馆','南越王墓'],file:'nanyue-tomb',label:'南越王博物院王墓展区外观',original:'Site_of_King’s_Tomb,_Nanyue_King_Museum_2025.06-01.jpg',author:'Shujianyang',license:'CC BY-SA 4.0',licenseUrl:license4},
   {city:'广州',names:['陈家祠','陈氏书院','广东民间工艺博物馆','陈家祠堂'],file:'chen-clan',label:'陈家祠建筑外观',original:'Guangzhou_Chen_Clan_Ancestral_Hall.jpg',author:'钉钉',license:'CC BY-SA 4.0',licenseUrl:license4},
   {city:'广州',names:['广州塔','小蛮腰','广州塔小蛮腰'],file:'canton-tower',label:'广州塔夜景',original:'Canton_Tower_at_night_Guangzhou_2024_dllu.jpg',author:'Daniel Lu',license:'CC BY-SA 4.0',licenseUrl:license4},

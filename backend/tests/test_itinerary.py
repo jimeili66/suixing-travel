@@ -330,3 +330,170 @@ def test_vague_meal_or_rest_place_names_are_rejected_and_corrected_to_specific_v
     with pytest.raises(GuideError) as caught:
         generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport=transport_for(vague))
     assert caught.value.code == 'AI_ITINERARY_INVALID'
+
+
+def test_soft_free_and_walk_wording_and_240min_visit_are_accepted_cleanly():
+    value = model_plan()
+    value['stops'][0].update(
+        title='沙面岛漫步',
+        placeName='沙面岛',
+        address='广州市荔湾区沙面大街一带',
+        visitMinutes=240,
+        advice='欧陆风情建筑群，免费开放且无需预约，适合拍照。',
+    )
+    value['stops'][1].update(
+        title='广东省博物馆',
+        placeName='广东省博物馆',
+        address='广州市天河区珠江东路2号',
+        visitMinutes=120,
+        advice='免票入场，建议提前关注放票通知。',
+    )
+    plan = generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport_for(value))
+    assert len(plan['stops']) == 2
+    assert plan['stops'][0]['durationMinutes'] == 240
+    assert '免费' not in plan['stops'][0]['notes']
+    assert '无需预约' not in plan['stops'][0]['notes']
+    assert '免票' not in plan['stops'][1]['notes']
+
+
+def test_harmless_extra_metadata_and_reason_alias_from_deepseek_are_normalized():
+    value = {
+        'city': '东莞',
+        'date': '2026-12-16',
+        'pace': 'NORMAL',
+        'weatherNote': '小雨，11-16°C，以室内景点为主，备伞',
+        'timeCheck': '2站，合计210<=720',
+        'walkNote': '总步行控制合理',
+        'stops': [
+            {'title': '东莞可园博物馆', 'placeName': '东莞可园博物馆', 'address': '东莞市莞城街道可园路32号', 'visitMinutes': 90, 'reason': '岭南四大名园之一，雨天游览别有韵味'},
+            {'title': '鸦片战争博物馆', 'placeName': '鸦片战争博物馆', 'address': '东莞市虎门镇解放路113号', 'visitMinutes': 90, 'reason': '大型室内展馆，历史陈列丰富'},
+        ],
+    }
+    plan = generate_itinerary(blank_trip(), '2026-11-13', UNKNOWN, transport_for(value))
+    assert len(plan['stops']) == 2
+    assert '岭南四大名园' in plan['stops'][0]['notes']
+    assert '小雨' in plan['weatherAdvice']
+
+
+def test_concurrent_multi_day_ai_itinerary_generation_runs_in_parallel_without_lock_collision(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    barrier = threading.Barrier(2)
+
+    def respond(request):
+        body = json.loads(request.content)
+        if 'tools' in body:
+            return httpx.Response(502, json={'error': 'skip weather in concurrency test'})
+        ctx = json.loads(body['messages'][1]['content'])
+        req_date = ctx['date']
+        # Proves both dates execute concurrently rather than serializing on a singleflight or DB lock.
+        barrier.wait(timeout=5.0)
+        plan = model_plan()
+        plan['summary'] = f'广州 {req_date} 专属一日行程。'
+        return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(plan, ensure_ascii=False)}}]})
+
+    app = create_app(
+        database_url=f'sqlite:///{tmp_path / "concurrent-days.sqlite3"}',
+        demo_enabled=True,
+        data_dir=tmp_path / 'data',
+        uploads_dir=tmp_path / 'uploads',
+        deepseek_transport=httpx.MockTransport(respond),
+    )
+    with TestClient(app) as client:
+        auth = client.post('/api/auth/demo', json={'persona': 'owner'}).json()['data']
+        client.headers['X-CSRF-Token'] = auth['csrfToken']
+        trip = client.post('/api/trips', json={
+            'title': '广州五日并发测试', 'city': '广州',
+            'startDate': '2030-05-01', 'endDate': '2030-05-05', 'contextMode': 'VISITOR',
+        }).json()['data']
+        tid = trip['id']
+        cookies = dict(client.cookies)
+        headers = {'X-CSRF-Token': auth['csrfToken']}
+
+        def generate_day(day_date: str):
+            with TestClient(app) as worker:
+                worker.cookies.update(cookies)
+                worker.headers.update(headers)
+                return worker.post(f'/api/trips/{tid}/days/{day_date}/ai-itinerary', json={'expectedVersion': 1})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(generate_day, '2030-05-01')
+            f2 = pool.submit(generate_day, '2030-05-02')
+            r1, r2 = f1.result(), f2.result()
+
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        d1, d2 = r1.json()['data'], r2.json()['data']
+        assert d1['date'] == '2030-05-01' and '2030-05-01' in d1['summary']
+        assert d2['date'] == '2030-05-02' and '2030-05-02' in d2['summary']
+        assert d1['proposalId'] != d2['proposalId']
+
+        # Both saved proposals remain intact and isolated on subsequent reads
+        g1 = client.get(f'/api/trips/{tid}/days/2030-05-01/ai-itinerary').json()['data']['result']
+        g2 = client.get(f'/api/trips/{tid}/days/2030-05-02/ai-itinerary').json()['data']['result']
+        assert g1['proposalId'] == d1['proposalId'] and '2030-05-01' in g1['summary']
+        assert g2['proposalId'] == d2['proposalId'] and '2030-05-02' in g2['summary']
+
+
+def test_guangzhou_timeout_returns_a_reusable_preview_and_never_auto_saves(tmp_path, monkeypatch):
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'test')
+    def slow(req):
+        raise httpx.ReadTimeout('simulated outage')
+    app = create_app(database_url=f'sqlite:///{tmp_path / "offline.db"}', demo_enabled=True,
+                     data_dir=tmp_path, uploads_dir=tmp_path / 'uploads',
+                     deepseek_transport=httpx.MockTransport(slow))
+    with TestClient(app) as c:
+        c.headers['X-CSRF-Token'] = c.post('/api/auth/demo', json={'persona':'owner'}).json()['data']['csrfToken']
+        trip = c.post('/api/trips', json={'title':'广州','city':'广州市','startDate':'2030-01-01',
+                      'endDate':'2030-01-03','contextMode':'VISITOR'}).json()['data']
+        path = '/api/trips/'+trip['id']
+        root = path+'/days/2030-01-01/ai-itinerary'
+        proposal = c.post(root,json={'expectedVersion':1}).json()['data']
+        assert proposal['provider']=='LOCAL' and len(proposal['stops'])==3
+        assert not c.get(path).json()['data']['days'][0]['stops']
+        assert c.get(root).json()['data']['result']['proposalId']==proposal['proposalId']
+        refreshed=c.post(root,json={'expectedVersion':1,'refresh':True}).json()['data']
+        assert refreshed['refreshFailed'] and refreshed['proposalId']==proposal['proposalId']
+        saved=c.post(root+'/'+proposal['proposalId']+'/apply',json={'expectedVersion':1})
+        assert saved.status_code==200, saved.text
+        assert c.get(path).json()['data']['days'][0]['stops'][0]['title']=='荔湾湖公园'
+
+
+@pytest.mark.parametrize("failure", ["limited","broken","route"])
+def test_recovery_and_sibling_versions(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv('DEEPSEEK_API_KEY','test')
+    calls=[]
+    def gateway(req):
+        calls.append(req)
+        if failure=='limited':
+            return httpx.Response(429)
+        if failure=='broken':
+            return httpx.Response(200,content=b'{')
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':json.dumps(model_plan())}}]})
+    def offline(*args, **kwargs):
+        raise httpx.ReadTimeout('map offline')
+    monkeypatch.setattr('backend.app.travel_times.TravelTimes.for_day',offline)
+    app=create_app(database_url=f'sqlite:///{tmp_path / "sibling.db"}',demo_enabled=True,
+                   data_dir=tmp_path,uploads_dir=tmp_path/'uploads',deepseek_transport=httpx.MockTransport(gateway))
+    app.state.weather_search.search=lambda *a,**kw:None
+    with TestClient(app) as c:
+        c.headers['X-CSRF-Token']=c.post('/api/auth/demo',json={'persona':'owner'}).json()['data']['csrfToken']
+        trip=c.post('/api/trips',json={'title':'广州','city':'广州','startDate':'2030-01-01',
+                     'endDate':'2030-01-03','contextMode':'VISITOR'}).json()['data']
+        path='/api/trips/'+trip['id']
+        roots=[path+f'/days/2030-01-0{n}/ai-itinerary' for n in (1,2,3)]
+        plans=[c.post(url,json={'expectedVersion':1}).json()['data'] for url in roots]
+        assert plans[0]['provider']==('DEEPSEEK' if failure=='route' else 'LOCAL')
+        count=len(calls)
+        for i in (0,1):
+            saved=c.get(roots[i]).json()['data']['result']
+            assert saved['proposalId']==plans[i]['proposalId'] and saved['baseVersion']==i+1
+            r=c.post(roots[i]+'/'+saved['proposalId']+'/apply',json={'expectedVersion':i+1})
+            assert r.status_code==200,r.text
+        assert c.get(roots[2]).json()['data']['result']['baseVersion']==3
+        assert len(calls)==count
+        r=c.patch(path+'/preferences',json={'expectedVersion':3,'maxWalkMeters':5000})
+        assert r.status_code==200
+        assert c.get(roots[2]).json()['data']['status']=='NOT_GENERATED'
+        assert c.post(roots[2]+'/'+plans[2]['proposalId']+'/apply',json={'expectedVersion':4}).status_code==409

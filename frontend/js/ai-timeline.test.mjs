@@ -239,3 +239,125 @@ test('saved or non-proposal guides render as a compact collapsed summary bar whi
   assert.doesNotMatch(draft,/data-ai-saved-summary/);
   assert.match(draft,/保存到今日行程/);
 });
+
+test('switching days keeps Day 1 AI generation running in background and shows result upon returning',async()=>{
+  let current={...context,date:'2026-11-15',loadEpoch:1};
+  const resolvers=new Map(),signals=new Map(),updates=[],statusChanges=[];
+  const controller=createAITimeline({
+    getContext:()=>current,
+    request:(path,options)=>{
+      const match=path.match(/\/days\/([^/]+)\/ai-itinerary/);
+      const d=match[1];
+      signals.set(d,options.signal);
+      return new Promise(resolve=>{resolvers.set(d,resolve);});
+    },
+    onChange:update=>updates.push({date:current.date,...update}),
+    onDayStatusChange:info=>statusChanges.push(info),
+    tickMs:0,
+  });
+
+  // Start Day 1 generation
+  const day1Pending=controller.run();
+  assert.equal(controller.getDayAiStatus('t1','2026-11-15'),'generating');
+  assert.equal(signals.get('2026-11-15').aborted,false);
+
+  // Switch to Day 2: Day 1 request must NOT be aborted
+  current={...current,date:'2026-11-16',loadEpoch:2};
+  assert.equal(signals.get('2026-11-15').aborted,false);
+  assert.equal(controller.getDayAiStatus('t1','2026-11-15'),'generating');
+
+  // Day 1 completes while viewing Day 2: must NOT publish onto Day 2 DOM
+  const updatesBeforeResolve=updates.length;
+  resolvers.get('2026-11-15')(proposal({date:'2026-11-15',summary:'第一天后台完成攻略'}));
+  assert.equal(await day1Pending,true);
+  assert.equal(updates.length,updatesBeforeResolve);
+  assert.equal(controller.getDayAiStatus('t1','2026-11-15'),'ready');
+  assert.equal(controller.getResult(),null);
+
+  // Switch back to Day 1 and restore(): Day 1 ready proposal renders immediately without network GET
+  current={...current,date:'2026-11-15',loadEpoch:3};
+  assert.equal(await controller.restore(),true);
+  assert.equal(controller.getResult()?.summary,'第一天后台完成攻略');
+  assert.equal(updates.at(-1).status,'READY');
+  assert.equal(updates.at(-1).result.summary,'第一天后台完成攻略');
+  assert.ok(statusChanges.some(s=>s.date==='2026-11-15' && s.status==='ready'));
+});
+
+test('cancelling Day 1 aborts only Day 1 and blocks its late response while Day 2 continues uninterrupted',async()=>{
+  let current={...context,date:'2026-11-15',loadEpoch:1};
+  const resolvers=new Map(),signals=new Map(),updates=[];
+  const controller=createAITimeline({
+    getContext:()=>current,
+    request:(path,options)=>{
+      const d=path.match(/\/days\/([^/]+)\/ai-itinerary/)[1];
+      signals.set(d,options.signal);
+      return new Promise(resolve=>{resolvers.set(d,resolve);});
+    },
+    onChange:update=>updates.push(update),
+    tickMs:0,
+  });
+
+  // Start Day 1 and Day 2 in parallel
+  const day1Pending=controller.run();
+  const day2Pending=controller.run({targetContext:{...current,date:'2026-11-16'}});
+  assert.equal(controller.getDayAiStatus('t1','2026-11-15'),'generating');
+  assert.equal(controller.getDayAiStatus('t1','2026-11-16'),'generating');
+
+  // Explicit cancel on Day 1 aborts ONLY Day 1
+  controller.invalidate();
+  assert.equal(signals.get('2026-11-15').aborted,true);
+  assert.equal(signals.get('2026-11-16').aborted,false);
+  assert.equal(controller.getDayAiStatus('t1','2026-11-15'),null);
+  assert.equal(controller.getDayAiStatus('t1','2026-11-16'),'generating');
+
+  // Late response for cancelled Day 1 is ignored
+  resolvers.get('2026-11-15')(proposal({date:'2026-11-15',summary:'已取消的过期响应'}));
+  assert.equal(await day1Pending,false);
+  assert.equal(controller.getResult(),null);
+
+  // Day 2 completes cleanly
+  resolvers.get('2026-11-16')(proposal({date:'2026-11-16',summary:'第二天顺利完成'}));
+  assert.equal(await day2Pending,true);
+  assert.equal(controller.getDayAiStatus('t1','2026-11-16'),'ready');
+});
+
+test('备用路线支持确认与复制并明确来源',()=>{
+  const stops=[stop('a',{sourceType:'LOCAL'}),stop('b',{sourceType:'LOCAL'})];
+  const result=proposal({provider:'LOCAL',stops,timeline:stops,notice:'需核实'});
+  const html=timelineResultHTML(result,{canSave:true});
+  assert.match(html,/备用路线/);
+  assert.match(html,/ai-itinerary-save/);
+  assert.doesNotMatch(html,/DeepSeek AI攻略|AI参观建议/);
+  assert.match(itineraryToText(result),/09:00–10:00 地点a/);
+});
+
+test('恢复同一天的生成任务后可以接收未结束的响应',async()=>{
+  let ctx={...context},finish;
+  const ctl=createAITimeline({getContext:()=>ctx,request:()=>new Promise(r=>{finish=r}),tickMs:0});
+  const running=ctl.run();
+  ctx={...ctx,date:'2026-11-16',loadEpoch:2};
+  ctx={...context,loadEpoch:3};
+  assert.equal(await ctl.restore(),true);
+  finish(proposal());
+  assert.equal(await running,true);
+  assert.equal(ctl.getResult().proposalId,'proposal-a');
+});
+test('断网挂起会中止请求并释放任务位置',async()=>{
+  let signal,last;
+  const ctl=createAITimeline({getContext:()=>context,request:(_,o)=>{signal=o.signal;return new Promise(()=>{})},
+    tickMs:0,maxWaitSeconds:0.025,onChange:x=>last=x});
+  assert.equal(await ctl.run(),false);
+  assert.ok(signal.aborted);
+  assert.equal(ctl.isPending(),false);
+  assert.equal(last.errorKind,'TIMEOUT');
+});
+test('保存回执丢失时先核实结果',async()=>{
+  let last;
+  const ctl=createAITimeline({getContext:()=>context,onChange:x=>last=x,request:async path=>{
+    if(path.endsWith('/apply'))throw Object.assign(new Error('offline'),{status:0});
+    return proposal();
+  }});
+  await ctl.run();await ctl.save();
+  assert.equal(last.errorKind,'UNCERTAIN');
+  assert.match(timelineStatusHTML(last),/刷新行程/);
+});

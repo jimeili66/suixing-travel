@@ -92,6 +92,9 @@ class TravelTimes:
                             try:
                                 lon,lat=map(float,poi['location'].split(','))
                                 candidate={'lon':lon,'lat':lat,'coordSystem':'GCJ02','name':poi['name']}
+                                address=poi.get('address')
+                                if isinstance(address,str) and address.strip():
+                                    candidate['address']=address.strip()
                                 if self._point(candidate):matches[(lon,lat)]=candidate
                             except (ValueError,TypeError,KeyError,AttributeError):continue
                         if len(matches)==1:return next(iter(matches.values()))
@@ -99,6 +102,11 @@ class TravelTimes:
             return None
         found=self._cached(['place-v2',trip['id'],city,name],7*86400,lookup)
         return found,'NAME_MATCH' if found else 'UNKNOWN'
+
+    def resolve_stop(self, trip, stop):
+        if not os.environ.get('AMAP_WEBSERVICE_KEY'):
+            return None,'UNKNOWN'
+        return self._resolve(trip, stop)
 
     def for_day(self, trip, day, refresh=False):
         stops=sorted((s for s in day.get('stops',[]) if s.get('status')!='SKIPPED'),key=lambda s:s.get('order',0))

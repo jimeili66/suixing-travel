@@ -172,3 +172,107 @@ def test_baike_and_amap_region_filters_reject_cross_city_and_unrelated_pois():
     assert _amap_poi_matches({'name':'浙江省博物馆(之江馆区)','cityname':'杭州市'},'浙江省博物馆孤山馆区','杭州') is False
     assert _amap_poi_matches({'name':'浙江省博物馆孤山馆区内部地面停车场','cityname':'杭州市'},'浙江省博物馆孤山馆区','杭州') is False
     assert _amap_poi_matches({'name':'楼外楼(孤山路店)','cityname':'杭州市'},'楼外楼孤山路店','杭州') is True
+
+def test_amap_returns_first_good_landscape_without_downloading_every_photo(tmp_path, monkeypatch):
+    from backend.app import place_photos
+    monkeypatch.setenv('AMAP_WEBSERVICE_KEY', 'test')
+    buffer = BytesIO()
+    Image.new('RGB', (960, 540)).save(buffer, 'JPEG')
+    calls = []
+    def respond(request):
+        calls.append(request.url.host)
+        if request.url.host == 'restapi.amap.com':
+            return httpx.Response(200, json={'pois': [{
+                'name': '天坛', 'cityname': '北京市',
+                'photos': [{'url': f'https://store.is.autonavi.com/{n}.jpg'} for n in range(4)]
+            }]})
+        return httpx.Response(200, content=buffer.getvalue())
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(place_photos.httpx, 'Client', lambda **kwargs: client)
+    result = PlacePhotos(tmp_path).lookup('北京', {'title': '天坛', 'kind': 'ATTRACTION'})
+    assert result['author'] == '高德地图'
+    assert calls == ['restapi.amap.com', 'store.is.autonavi.com']
+
+
+def test_slow_photo_provider_does_not_block_or_overwrite_fast_hit(tmp_path, monkeypatch):
+    from threading import Event
+    service = PlacePhotos(tmp_path)
+    started, release, finished = Event(), Event(), Event()
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(3)
+        finished.set()
+        return {'status': 'AVAILABLE', 'label': 'late'}, b'late'
+    def fast(*args, **kwargs):
+        assert started.wait(1)
+        return {'status': 'AVAILABLE', 'label': 'first'}, b'first'
+    monkeypatch.setattr(service, '_lookup_amap', slow)
+    monkeypatch.setattr(service, '_lookup_baike', fast)
+    monkeypatch.setattr(service, '_opener', lambda: pytest.fail('unexpected wiki query'))
+    stop = {'id': 'one', 'title': '天坛', 'kind': 'ATTRACTION'}
+    try:
+        result = service.lookup('北京市', stop)
+        assert result['label'] == 'first' and not finished.is_set()
+    finally:
+        release.set()
+    assert finished.wait(1)
+    assert PlacePhotos(tmp_path).cached('北京', {**stop, 'id': 'two'}) == result
+    assert len(list(tmp_path.glob('*.jpg'))) == 1
+
+def test_photo_deadline_limits_wait_and_does_not_cache_transient_failure_as_absent(tmp_path, monkeypatch):
+    from backend.app import place_photos
+    from threading import Event
+    service = PlacePhotos(tmp_path)
+    monkeypatch.setattr(place_photos, '_SEARCH_BUDGET', 0.1)
+    monkeypatch.setattr(place_photos, '_SOURCE_DELAY', 0.01)
+    cancelled = Event()
+    def stalled(region, names, stop, **kwargs):
+        if stop.wait(2):
+            cancelled.set()
+    for source in ('_lookup_amap', '_lookup_baike', '_lookup_wiki'):
+        monkeypatch.setattr(service, source, stalled)
+    stop = {'title': '天坛', 'kind': 'ATTRACTION'}
+    assert service.lookup('北京', stop)['status'] == 'UNAVAILABLE'
+    assert cancelled.wait(1)
+    assert service.cached('北京', stop, recheck=True) is None
+
+def test_province_trip_uses_city_for_photos_and_retries_legacy_miss(tmp_path):
+    from backend.app.place_photos import _photo_region
+    service = PlacePhotos(tmp_path)
+    tea = {'kind':'MEAL','title':'恒兴发茶店（博爱南路店）'}
+    haikou = {**tea,'place':{'address':'海南省海口市美兰区博爱南路15号'}}
+    sanya = {**tea,'place':{'address':'海南省三亚市'}}
+    service._save('海南', tea, {'status':'NOT_FOUND','rechecked':True})
+    assert service.cached('海南', haikou) is None
+    assert _photo_region('海南', haikou) == '海口'
+    assert _photo_region('海南省', haikou) == '海口'
+    assert _photo_region('上海', haikou) == '上海'
+    assert service._key('海南', haikou) == service._key('海口', haikou)
+    assert service._key('海南', haikou) != service._key('海南', sanya)
+    saved = service._save('海南', tea, {'status':'AVAILABLE','label':'海口恒兴发茶店'}, b'photo')
+    assert service.cached('海南', haikou) == saved
+    assert service.cached('海南', sanya) is None
+
+
+def test_branch_lookup_rejects_different_shop_and_accepts_matching_street(tmp_path, monkeypatch):
+    from backend.app import place_photos
+    from threading import Event
+    monkeypatch.setenv('AMAP_WEBSERVICE_KEY', 'test')
+    buffer = BytesIO()
+    Image.new('RGB', (960, 540)).save(buffer, 'JPEG')
+    calls = []
+    def respond(request):
+        if request.url.host == 'restapi.amap.com':
+            if request.url.params['keywords'] != '恒兴发茶店':
+                return httpx.Response(200, json={'pois': []})
+            return httpx.Response(200,json={'pois':[
+                {'name':'恒兴发茶店','cityname':'海口市','address':road,'photos':[{'url':f'https://store.is.autonavi.com/{i}.jpg'}]}
+                for i,road in enumerate(['文明中路','博爱南路15号'])
+            ]})
+        calls.append(request.url.path)
+        return httpx.Response(200,content=buffer.getvalue())
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(place_photos.httpx,'Client',lambda **kwargs:client)
+    result = PlacePhotos(tmp_path)._lookup_amap('海口',['恒兴发茶店（博爱南路店）'],Event())
+    assert result[0]['status'] == 'AVAILABLE'
+    assert calls == ['/1.jpg']

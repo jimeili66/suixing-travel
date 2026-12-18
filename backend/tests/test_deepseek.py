@@ -186,7 +186,7 @@ def test_api_permissions_versions_csrf_and_no_trip_mutation(tmp_path, monkeypatc
         assert len(captured) == 2
         assert json.loads(captured[0].content)['tools'] == [{'type': 'deepseek_web_search'}]
         assert client.get(f'/api/trips/{trip_id}').json()['data'] == before
-        for _ in range(3):
+        for _ in range(19):
             assert client.post(endpoint, json={'expectedVersion': 1,'refresh':True}).status_code == 200
         assert client.post(endpoint, json={'expectedVersion': 1,'refresh':True}).status_code == 429
         other = client.post('/api/auth/demo', json={'persona': 'other'}).json()['data']

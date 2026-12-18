@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import math
 import os
 import json
+import re
 from decimal import Decimal
 from urllib.parse import urlparse
 from urllib.parse import urlencode
@@ -19,14 +20,16 @@ def capabilities(demo_enabled=False):
     weather_key = bool(os.environ.get('AMAP_WEBSERVICE_KEY'))
     web_weather = capability()['available']
     amap_ready = public_map_config('amap')['available']
+    explicit_llm = bool(os.environ.get('LLM_API_KEY') and os.environ.get('LLM_ENDPOINT') and os.environ.get('LLM_MODEL'))
+    llm_ready = explicit_llm or web_weather
     return {
         'demoEnabled': demo_enabled, 'registrationEnabled': True,
-        'weather': {'available': web_weather or weather_key, 'mode': 'WEB_SEARCH' if web_weather else 'PROVIDER' if weather_key else 'UNAVAILABLE', 'reason': '通过DeepSeek联网查询今日天气，首次需主动查询' if web_weather else '' if weather_key else '请配置DeepSeek密钥以联网查询天气'},
+        'weather': {'available': web_weather or weather_key, 'mode': 'WEB_SEARCH' if web_weather else 'PROVIDER' if weather_key else 'UNAVAILABLE', 'reason': '支持实时天气查询，首次需主动查询' if web_weather else '' if weather_key else '请先配置天气或AI密钥以查询实时天气'},
         'map': {'available': amap_ready, 'mode': 'SDK' if amap_ready else 'UNAVAILABLE',
                 'providers': {'amap': amap_ready}, 'reason': '点击高德可打开地图弹窗；浏览器Key需在.env配置'},
         'aiGuide': capability(),
         'routes': {'available': weather_key, 'mode': 'PROVIDER' if weather_key else 'UNAVAILABLE', 'reason': '需配置高德Web服务Key；缺失信息保持未知'},
-        'llm': {'available': bool(os.environ.get('LLM_API_KEY') and os.environ.get('LLM_ENDPOINT') and os.environ.get('LLM_MODEL')), 'mode': 'LLM_PARSE_WITH_RULE_PLANNER' if os.environ.get('LLM_API_KEY') else 'RULE', 'reason': '大模型仅辅助理解文字；时间和硬约束仍由规则引擎核验'},
+        'llm': {'available': llm_ready, 'mode': 'LLM_PARSE_WITH_RULE_PLANNER' if llm_ready else 'RULE', 'reason': '大模型仅辅助理解文字；时间和硬约束仍由规则引擎核验'},
         'tickets': {'available': True, 'mode': 'PRIVATE_UPLOAD', 'reason': '仅保存用户实际上传的凭证，不生成官方票码'}
     }
 
@@ -155,12 +158,26 @@ def query_route(left, right, mode, city, transport=None):
         return unknown
 
 
+def _parse_llm_config():
+    endpoint, key, model = ((os.environ.get(k) or '').strip() for k in ('LLM_ENDPOINT', 'LLM_API_KEY', 'LLM_MODEL'))
+    if all((endpoint, key, model)):
+        return endpoint, key, model
+    try:
+        from . import deepseek
+        ds = deepseek.settings()
+        if ds.get('DEEPSEEK_API_KEY') and ds.get('DEEPSEEK_BASE_URL') and ds.get('DEEPSEEK_MODEL'):
+            return ds['DEEPSEEK_BASE_URL'].rstrip('/') + '/chat/completions', ds['DEEPSEEK_API_KEY'], ds['DEEPSEEK_MODEL']
+    except Exception:
+        pass
+    return '', '', ''
+
+
 def assisted_parse(text, trip, date, transport=None):
     from .planner import parse_change
     rule = parse_change(text, trip, date)
     if rule['status'] == 'READY':
         return rule
-    endpoint, key, model = (os.environ.get(k) for k in ('LLM_ENDPOINT', 'LLM_API_KEY', 'LLM_MODEL'))
+    endpoint, key, model = _parse_llm_config()
     if not all((endpoint, key, model)):
         return rule
     parsed_url = urlparse(endpoint)
@@ -180,7 +197,10 @@ def assisted_parse(text, trip, date, transport=None):
                 'model': model, 'temperature': 0, 'max_tokens': 300,
                 'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': json.dumps({'input': text[:2000], 'stops': candidates}, ensure_ascii=False)}]})
             response.raise_for_status()
-            data = json.loads(response.json()['choices'][0]['message']['content'])
+            raw_content = (response.json()['choices'][0]['message']['content'] or '').strip()
+            if raw_content.startswith('```'):
+                raw_content = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw_content, flags=re.IGNORECASE).strip()
+            data = json.loads(raw_content)
         if not isinstance(data, dict) or set(data) - {'scenario', 'minutes', 'targetStopId'}:
             return rule
         scenario = data.get('scenario')

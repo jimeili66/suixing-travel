@@ -633,30 +633,33 @@
   }
 </style>
 <link rel="stylesheet" href="/integration.css?v=expired-stops-1" />
-<link rel="stylesheet" href="/js/ios26-liquid-glass.css?v=ios26-17" />
+<link rel="stylesheet" href="/js/ios26-liquid-glass.css?v=place-backup-1" />
+<link rel="stylesheet" href="/js/bright-v3-theme.css?v=travel-dashboard-2" />
+<link rel="stylesheet" href="/js/travel-dashboard.css?v=action-contrast-1" />
+<link rel="stylesheet" href="/js/home-blue.css?v=routes-1" />
+<link rel="stylesheet" href="/js/organizer.css?v=1" />
 </head>
 <body>
 <header class="appbar">
   <div class="appbar-inner">
-    <a class="wordmark" href="#today" aria-label="随行智旅首页">
-      <span class="logo-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M4.6 15.8c3.2-5.4 5.4-8.2 7.2-8.2 2.1 0 2.9 3.8 7.6 3.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
-          <circle cx="16.7" cy="7.3" r="2.1" fill="#fff" opacity=".92"/>
-          <path d="M4 18.5h16" stroke="#fff" stroke-width="1.4" stroke-linecap="round" opacity=".55"/>
-        </svg>
-      </span>
-      <span class="wordmark-text"><b>随行智旅</b><span>Solo OS</span></span>
+    <a class="wordmark" href="#home" aria-label="随行智旅首页">
+      <span class="logo-mark" data-dashboard-icon="plane" aria-hidden="true"></span>
+      <span class="wordmark-text"><b>随行智旅</b></span>
     </a>
 
     <nav class="nav" aria-label="主导航">
-      <a class="active" href="#today" aria-current="page"><b>01</b>今日看板</a>
-      <a href="#timeline"><b>02</b>我的行程</a>
-      <a href="#simulate"><b>03</b>动态调整</a>
-      <a href="#conditions"><b>04</b>偏好设置</a>
+      <a class="active" href="#home" data-page-tab="home" aria-current="page"><span data-dashboard-icon="home"></span>首页</a>
+      <a href="#today" data-page-tab="today"><span data-dashboard-icon="calendar"></span>今日行程</a>
+      <a href="#map" data-page-tab="map"><span data-dashboard-icon="map"></span>地图与天气</a>
+      <a href="#assistant" data-page-tab="assistant"><span data-dashboard-icon="spark"></span>AI 调度助手</a>
+      <a href="#trips" data-page-tab="trips"><span data-dashboard-icon="settings"></span>行程与设置</a>
     </nav>
 
     <div class="masthead-right">
+      <form id="destinationSearch" class="workspace-search" role="search">
+        <button type="submit" data-dashboard-icon="search" aria-label="搜索目的地"></button>
+        <input type="search" name="city" aria-label="搜索目的地" placeholder="搜索目的地" maxlength="40" required />
+      </form>
       <span class="live-flag"><i></i>LIVE</span>
       <span class="clock num" id="clockTime">14:15:30</span>
       <span class="who"><span class="avatar" aria-hidden="true">李</span><span>李明 · 单人自游</span></span>
@@ -664,7 +667,24 @@
   </div>
 </header>
 
-<div class="page">
+<div class="workspace-layout">
+<aside class="workspace-sidebar" aria-label="旅行工作台">
+  <nav class="workspace-nav" aria-label="快捷导航">
+    <a href="#home" data-page-tab="home" aria-current="page"><span data-dashboard-icon="home"></span>首页</a>
+    <a href="#today" data-page-tab="today"><span data-dashboard-icon="calendar"></span>今日行程</a>
+    <a href="#map" data-page-tab="map"><span data-dashboard-icon="map"></span>地图与天气</a>
+    <a href="#assistant" data-page-tab="assistant"><span data-dashboard-icon="spark"></span>AI 调度助手</a>
+    <a href="#trips" data-page-tab="trips"><span data-dashboard-icon="settings"></span>行程与设置</a>
+  </nav>
+  <div class="sx-side">
+    <button data-sx="ideas"><span data-dashboard-icon="spark"></span>旅行灵感</button>
+    <button data-sx="saved"><span data-dashboard-icon="heart"></span>我的收藏</button>
+    <button data-sx="steps"><span data-dashboard-icon="pin"></span>旅行足迹</button>
+    <button data-sx="pack"><span data-dashboard-icon="check"></span>行前清单</button>
+  </div>
+  <div class="sx-land" aria-hidden="true"></div>
+</aside>
+<main class="page">
   <div class="meta-strip">
     <div class="masthead-mid">
       <span>杭州 · 西湖区</span>
@@ -673,6 +693,8 @@
     </div>
     <span class="nav-note">单人模式 · 团队动线已屏蔽</span>
   </div>
+
+  <section class="page-home-view" id="pageHomePanel" aria-label="随行智旅首页"></section>
 
   <section class="lede" id="today">
     <div class="hero-art" aria-hidden="true">
@@ -775,7 +797,10 @@
     </div>
   </section>
 
-  <section class="ruler" aria-label="今日五站概览">
+  <div class="day-strip" id="dayStrip" aria-label="切换行程日期"></div>
+  <section id="tripOrganizer" aria-label="预算、住宿与预约" hidden></section>
+
+  <section class="ruler" id="dayRuler" aria-label="今日五站概览">
     <div class="stop done">
       <div class="t">09:30 ✓</div>
       <div class="n">浙博之江馆</div>
@@ -810,6 +835,7 @@
         <div class="sec-tools">
           <span class="mono">Asia/Shanghai · UTC+8</span>
           <button class="txt-btn" type="button">编辑</button>
+          <button class="txt-btn" id="openRevisionsBtn" type="button" data-action="revisions">历史版本</button>
         </div>
       </div>
 
@@ -931,6 +957,26 @@
     </div>
 
     <aside class="col-b">
+      <!-- 地图优先 -->
+      <section class="panel" id="tripMapPanel" tabindex="-1" aria-labelledby="tripMapTitle">
+        <div class="panel-head">
+          <div class="t"><b id="tripMapTitle">行程地图</b><i>Map</i></div>
+          <span class="stamp">高德地图</span>
+        </div>
+
+        <div class="map" aria-label="高德行程地图"><p class="inline-map-placeholder">选择行程后显示地图与地点编号</p></div>
+        <ol class="inline-map-points" data-inline-map-points aria-label="按行程顺序排列的地点"></ol>
+        <div class="inline-map-state"><p data-inline-map-status role="status" aria-live="polite">尚未选择行程</p><button type="button" data-action="inline-map-retry">刷新地图</button></div>
+
+        <div class="map-feet">
+          <div class="l">
+            <b>按行程顺序查看地点</b>
+            <span>数字与时间轴中的顺序对应</span>
+          </div>
+          <button type="button">全屏</button>
+        </div>
+      </section>
+
       <!-- 实况 -->
       <section class="panel" id="conditions">
         <div class="panel-head">
@@ -956,44 +1002,27 @@
         </div>
 
         <div class="spark">
-          <div class="ct"><span>南山路 · 雷峰塔 · 岳庙 客流指数</span><span>14:00 – 21:00</span></div>
-          <svg viewBox="0 0 260 68" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <linearGradient id="sparkArea" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stop-color="#0f7a68" stop-opacity=".22"/>
-                <stop offset="1" stop-color="#0f7a68" stop-opacity="0"/>
-              </linearGradient>
-            </defs>
-            <line x1="0" y1="18" x2="260" y2="18" stroke="#e2ebe5" stroke-width="1" stroke-dasharray="2 5"/>
-            <line x1="0" y1="40" x2="260" y2="40" stroke="#e2ebe5" stroke-width="1" stroke-dasharray="2 5"/>
-            <path d="M0,46 C26,40 40,42 62,48 C88,56 102,34 130,29 C156,24 172,17 194,20 C220,23 236,43 260,51 L260,68 L0,68 Z"
-                  fill="url(#sparkArea)"/>
-            <path d="M0,46 C26,40 40,42 62,48 C88,56 102,34 130,29 C156,24 172,17 194,20 C220,23 236,43 260,51"
-                  fill="none" stroke="#0f7a68" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-            <circle cx="8" cy="45" r="3.6" fill="#0f7a68" stroke="#fff" stroke-width="2"/>
-            <circle cx="194" cy="20" r="3.2" fill="#fff" stroke="#14211d" stroke-width="1.6"/>
-          </svg>
-          <div class="axis"><span>14:00 当下</span><span>17:30 落日峰值</span><span>21:00 散场</span></div>
-        </div>
-      </section>
-
-      <!-- 地图 -->
-      <section class="panel" id="tripMapPanel" tabindex="-1" aria-labelledby="tripMapTitle">
-        <div class="panel-head">
-          <div class="t"><b id="tripMapTitle">行程地图</b><i>Map</i></div>
-          <span class="stamp">高德地图</span>
-        </div>
-
-        <div class="map" aria-label="高德行程地图"><p class="inline-map-placeholder">选择行程后显示地图与地点编号</p></div>
-        <ol class="inline-map-points" data-inline-map-points aria-label="按行程顺序排列的地点"></ol>
-        <div class="inline-map-state"><p data-inline-map-status role="status" aria-live="polite">尚未选择行程</p><button type="button" data-action="inline-map-retry">刷新地图</button></div>
-
-        <div class="map-feet">
-          <div class="l">
-            <b>按行程顺序查看地点</b>
-            <span>数字与时间轴中的顺序对应</span>
-          </div>
-          <button type="button">全屏</button>
+          <details class="conditions-meta-details">
+            <summary>天气来源与观测时间</summary>
+            <div class="ct"><span>南山路 · 雷峰塔 · 岳庙 客流指数</span><span>14:00 – 21:00</span></div>
+            <svg viewBox="0 0 260 68" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="sparkArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#0f7a68" stop-opacity=".22"/>
+                  <stop offset="1" stop-color="#0f7a68" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="18" x2="260" y2="18" stroke="#e2ebe5" stroke-width="1" stroke-dasharray="2 5"/>
+              <line x1="0" y1="40" x2="260" y2="40" stroke="#e2ebe5" stroke-width="1" stroke-dasharray="2 5"/>
+              <path d="M0,46 C26,40 40,42 62,48 C88,56 102,34 130,29 C156,24 172,17 194,20 C220,23 236,43 260,51 L260,68 L0,68 Z"
+                    fill="url(#sparkArea)"/>
+              <path d="M0,46 C26,40 40,42 62,48 C88,56 102,34 130,29 C156,24 172,17 194,20 C220,23 236,43 260,51"
+                    fill="none" stroke="#0f7a68" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+              <circle cx="8" cy="45" r="3.6" fill="#0f7a68" stroke="#fff" stroke-width="2"/>
+              <circle cx="194" cy="20" r="3.2" fill="#fff" stroke="#14211d" stroke-width="1.6"/>
+            </svg>
+            <div class="axis"><span>14:00 当下</span><span>17:30 落日峰值</span><span>21:00 散场</span></div>
+          </details>
         </div>
       </section>
 
@@ -1042,7 +1071,7 @@
         </div>
 
         <div class="sim-row">
-          <input id="customInput" type="text" placeholder="例如：西湖电瓶车停运 / 想直接打车…" />
+          <input id="customInput" type="text" placeholder="输入突发情况、换景点或直接问 AI（如：把梁园换成室内景点）" />
           <button type="button" id="simulateBtn">推演</button>
         </div>
       </section>
@@ -1050,11 +1079,14 @@
     </aside>
   </div>
 
+  <section class="page-trips-grid" id="pageTripsPanel" aria-label="行程管理与偏好设置"></section>
+
+</main>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"><span class="dot"></span><span id="toastMsg"></span></div>
 
-<script type="module" src="/js/actions.js?v=dashboard-audit-fixes-1"></script>
+<script type="module" src="/js/actions.js?v=recovery2"></script>
 <noscript><p style="padding:30px">此应用需要启用 JavaScript 连接本地服务。</p></noscript>
 </body>
 </html>

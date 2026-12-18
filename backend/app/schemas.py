@@ -71,7 +71,9 @@ class NewTrip(Strict):
 
     @model_validator(mode='after')
     def valid_range(self):
-        if not 0 <= (self.endDate - self.startDate).days < 14:
+        if self.startDate > self.endDate:
+            raise ValueError('出发日期晚于结束日期')
+        if (self.endDate - self.startDate).days >= 14:
             raise ValueError('行程日期应为连续1至14天')
         return self
 
@@ -89,6 +91,19 @@ class TripPatch(Versioned):
         return self
 
 
+class TripDateRange(Versioned):
+    startDate: date
+    endDate: date
+
+    @model_validator(mode='after')
+    def valid_range(self):
+        if self.startDate > self.endDate:
+            raise ValueError('出发日期晚于结束日期')
+        if (self.endDate - self.startDate).days >= 14:
+            raise ValueError('行程日期应为连续1至14天')
+        return self
+
+
 class Action(Versioned):
     note: str = Field(default='', max_length=1000)
     confirmEndCurrent: bool = False
@@ -97,6 +112,30 @@ class Action(Versioned):
 class ParseRequest(Strict):
     date: date
     text: str = Field(min_length=1, max_length=2000)
+
+
+class AssistantMessage(Strict):
+    role: Literal['user', 'assistant']
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class AssistantRequest(Strict):
+    date: date
+    text: str = Field(min_length=1, max_length=2000)
+    history: list[AssistantMessage] = Field(default_factory=list, max_length=20)
+
+
+class GuideImportParseRequest(Strict):
+    text: str = Field(min_length=6, max_length=8000)
+
+
+class GuideImportApplyRequest(Versioned):
+    mode: Literal['append', 'replace'] = 'append'
+    days: list[dict] = Field(min_length=1, max_length=14)
+
+
+class PackingListRequest(Strict):
+    date: str | None = Field(default=None, max_length=20)
 
 
 class SimulationRequest(Versioned):
@@ -189,3 +228,45 @@ class EditStop(Versioned):
 class Reorder(Versioned):
     date: date
     stopIds: list[str] = Field(min_length=1, max_length=20)
+
+class Expense(Strict):
+    category: Literal['交通','餐饮','门票','购物','其他']
+    title: str = Field(min_length=1,max_length=80,pattern=r'\S')
+    cents: int = Field(strict=True,gt=0,le=999999999)
+    paid: bool
+
+
+class Stay(Strict):
+    title: str = Field(min_length=1,max_length=80,pattern=r'\S')
+    address: str = Field(max_length=180)
+    arrival: date
+    departure: date
+    cents: int = Field(strict=True,ge=0,le=999999999)
+    paid: bool
+
+    @model_validator(mode='after')
+    def chronological(self):
+        if not 1 <= (self.departure-self.arrival).days <= 365:
+            raise ValueError('住宿须在 1 至 365 晚之间')
+        return self
+
+
+class Booking(Strict):
+    title: str = Field(min_length=1,max_length=80,pattern=r'\S')
+    visit: date
+    remind: datetime
+    done: bool
+
+    @model_validator(mode='after')
+    def chronological(self):
+        if self.remind.tzinfo or self.remind.date() > self.visit:
+            raise ValueError('提醒时间不能晚于到访日期')
+        return self
+
+
+class Organizer(Strict):
+    version: int = Field(ge=0, default=0)
+    budget: int = Field(strict=True,ge=0,le=9999999999,default=0)
+    expenses: list[Expense] = Field(default_factory=list,max_length=300)
+    stays: list[Stay] = Field(default_factory=list,max_length=60)
+    bookings: list[Booking] = Field(default_factory=list,max_length=100)

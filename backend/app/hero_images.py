@@ -8,6 +8,7 @@ from html import unescape
 import io
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 from threading import RLock
@@ -33,6 +34,50 @@ CITY_PANORAMAS = {'广州': [
     ('https://www.pexels.com/photo/aerial-view-of-guangzhou-city-skyline-35127594/', '广州塔与珠江城市全景'),
     ('https://www.pexels.com/photo/canton-tower-over-river-in-city-of-guangzhou-21774044/', '广州塔与珠江滨水远景'),
 ]}
+
+REGION_LANDMARKS: dict[str, list[str]] = {
+    '新疆': ['赛里木湖', '那拉提草原', '巴音布鲁克草原', '禾木村', '喀纳斯湖', '天山天池'],
+    '西藏': ['纳木错', '布达拉宫', '羊卓雍措', '南迦巴瓦峰'],
+    '云南': ['玉龙雪山', '丽江古城', '洱海', '香格里拉', '泸沽湖'],
+    '青海': ['青海湖', '茶卡盐湖', '翡翠湖'],
+    '内蒙古': ['呼伦贝尔大草原', '阿尔山国家森林公园', '响沙湾', '额济纳胡杨林'],
+    '四川': ['九寨沟', '稻城亚丁', '峨眉山', '四姑娘山', '都江堰'],
+    '甘肃': ['鸣沙山月牙泉', '张掖七彩丹霞', '莫高窟', '嘉峪关'],
+    '海南': ['亚龙湾', '蜈支洲岛', '天涯海角', '三亚湾'],
+    '广西': ['漓江', '桂林山水', '德天跨国瀑布', '涠洲岛'],
+    '贵州': ['黄果树瀑布', '荔波小七孔', '西江千户苗寨', '梵净山'],
+    '浙江': ['西湖', '千岛湖', '乌镇', '雁荡山'],
+    '江苏': ['拙政园', '太湖', '秦淮河', '瘦西湖'],
+    '广东': ['广州塔', '丹霞山', '开平碉楼'],
+    '福建': ['鼓浪屿', '武夷山', '福建土楼'],
+    '山东': ['泰山', '栈桥', '崂山', '趵突泉'],
+    '陕西': ['华山', '大雁塔', '秦始皇兵马俑', '壶口瀑布'],
+    '湖南': ['张家界国家森林公园', '凤凰古城', '岳麓山', '橘子洲'],
+    '湖北': ['黄鹤楼', '恩施大峡谷', '武当山', '三峡大坝'],
+    '黑龙江': ['圣索菲亚教堂', '五大连池', '镜泊湖'],
+    '吉林': ['长白山天池', '雾凇岛', '净月潭'],
+    '辽宁': ['星海广场', '沈阳故宫', '红海滩'],
+    '宁夏': ['沙坡头', '镇北堡西部影城', '贺兰山'],
+    '山西': ['云冈石窟', '平遥古城', '五台山', '悬空寺'],
+    '河南': ['龙门石窟', '老君山', '少林寺', '清明上河园'],
+    '安徽': ['黄山', '宏村', '九华山', '西递'],
+    '江西': ['庐山', '婺源', '三清山', '滕王阁'],
+    '河北': ['承德避暑山庄', '金山岭长城', '北戴河', '白洋淀'],
+    '台湾': ['日月潭', '阿里山', '台北101', '太鲁阁'],
+    '香港': ['维多利亚港', '太平山顶'],
+    '澳门': ['大三巴牌坊', '澳门旅游塔'],
+}
+
+_REGION_SUFFIX_RE = re.compile(r'(?:维吾尔自治区|回族自治区|壮族自治区|自治区|特别行政区|省|市)$')
+
+
+def region_landmarks_for(city: str, destination: str = '') -> list[str]:
+    target = (destination or city or '').strip()
+    if destination and destination.strip() and destination.strip() != (city or '').strip():
+        key = _REGION_SUFFIX_RE.sub('', destination.strip())
+        return list(REGION_LANDMARKS.get(key, ()))
+    key = _REGION_SUFFIX_RE.sub('', target)
+    return list(REGION_LANDMARKS.get(key, ()))
 
 
 class PhotoSelection(Strict):
@@ -240,7 +285,7 @@ class HeroImageSearch:
                 if response.status_code != 200:
                     return None
                 ctype = response.headers.get('content-type', '').split(';')[0].strip().lower()
-                allowed_types = ('image/jpeg',) if strict_pexels else ('image/jpeg', 'image/jpg', 'image/png', 'image/webp')
+                allowed_types = ('image/jpeg',) if strict_pexels else ('image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/octet-stream')
                 if ctype not in allowed_types:
                     return None
                 if int(response.headers.get('content-length') or 0) > MAX_BYTES:
@@ -355,7 +400,7 @@ class HeroImageSearch:
         if not clean_title:
             return None
         try:
-            with httpx.Client(timeout=15, trust_env=False, follow_redirects=True) as direct:
+            with httpx.Client(timeout=15, transport=self.transport, trust_env=False, follow_redirects=True) as direct:
                 res = direct.get('https://baike.baidu.com/api/openapi/BaikeLemmaCardApi', params={
                     'scope': 103, 'format': 'json', 'appid': 379020, 'bk_key': clean_title, 'bk_length': 100,
                 })
@@ -367,6 +412,8 @@ class HeroImageSearch:
                     img_url = 'https://' + img_url[len('http://'):]
                 if not img_url or not _safe_public_https(img_url):
                     return None
+                if 'bkimg.cdn.bcebos.com/' in img_url:
+                    img_url = img_url.split('?', 1)[0] + '?x-bce-process=image/resize,w_1600,limit_1/format,f_jpg/quality,q_85'
                 return self._download_image_url(direct, img_url)
         except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
             return None
@@ -461,7 +508,8 @@ class HeroImageSearch:
             return []
         return []
 
-    def _try_landmark_list(self, dl_client, landmarks, city, destination):
+    def _try_landmark_list(self, dl_client, landmarks, city, destination, *, skip_image_id=None):
+        fallback_match = None
         for lm in landmarks:
             lm_name = (lm or '').strip()
             if not lm_name:
@@ -469,15 +517,20 @@ class HeroImageSearch:
             got = self._download_baike_item(dl_client, lm_name)
             if got:
                 content, width, height = got
+                image_id = sha256(content).hexdigest()
                 source_url = f'https://baike.baidu.com/item/{quote(lm_name)}'
-                return {
+                record = ({
                     'status': 'AVAILABLE', 'city': city, 'destination': destination,
                     'subject': f'{lm_name}实景', 'sourceName': '百度百科',
                     'sourceUrl': source_url, 'licenseUrl': 'https://baike.baidu.com/',
-                    'imageId': sha256(content).hexdigest(), 'width': width, 'height': height,
+                    'imageId': image_id, 'width': width, 'height': height,
                     'fetchedAt': self.clock().isoformat(timespec='seconds'),
-                }, content
-        return None
+                }, content)
+                if skip_image_id and image_id == skip_image_id:
+                    fallback_match = fallback_match or record
+                    continue
+                return record
+        return fallback_match
 
     def search(self, city, refresh=False, destination=''):
         previous = self.cached(city, destination)
@@ -504,7 +557,14 @@ class HeroImageSearch:
             raise GuideError(503, 'DEEPSEEK_NOT_CONFIGURED', '请先配置DeepSeek密钥，再查找背景。')
         if use_env and not os.environ.get('DEEPSEEK_WEB_BASE_URL', '').strip():
             # Fast domestic path: avoid waiting 20s on gateways without deepseek_web_search.
+            skip_id = previous.get('imageId') if refresh and previous.get('status') == 'AVAILABLE' else None
+            region_lms = region_landmarks_for(city, destination)
             with httpx.Client(timeout=httpx.Timeout(10.0, connect=6.0), trust_env=False, follow_redirects=True) as fast_dl:
+                if region_lms:
+                    lm_hit = self._try_landmark_list(fast_dl, region_lms, city, destination, skip_image_id=skip_id)
+                    if lm_hit:
+                        value, content = lm_hit
+                        return self._store(city, value, content, destination)
                 if not refresh:
                     target = (destination or city or '').strip()
                     clean_city = city.strip().removesuffix('市')
@@ -522,7 +582,7 @@ class HeroImageSearch:
                             }
                             return self._store(city, value, content, destination)
                 fast_lms = self._fast_deepseek_landmarks(config, city, destination)
-                lm_hit = self._try_landmark_list(fast_dl, fast_lms, city, destination)
+                lm_hit = self._try_landmark_list(fast_dl, fast_lms, city, destination, skip_image_id=skip_id)
                 if lm_hit:
                     value, content = lm_hit
                     return self._store(city, value, content, destination)
@@ -601,6 +661,12 @@ class HeroImageSearch:
                              'width': width, 'height': height, 'fetchedAt': self.clock().isoformat(timespec='seconds')}
                     return self._store(city, value, content, destination)
                 if use_env:
+                    region_lms = region_landmarks_for(city, destination)
+                    if region_lms:
+                        lm_hit = self._try_landmark_list(dl_client, region_lms, city, destination)
+                        if lm_hit:
+                            value, content = lm_hit
+                            return self._store(city, value, content, destination)
                     lm_hit = self._try_landmark_list(dl_client, selection.landmarks, city, destination)
                     if lm_hit:
                         value, content = lm_hit
@@ -617,6 +683,12 @@ class HeroImageSearch:
         except httpx.TimeoutException as error:
             if use_env:
                 with httpx.Client(timeout=httpx.Timeout(12, connect=6), trust_env=True, follow_redirects=False) as dl_client:
+                    region_lms = region_landmarks_for(city, destination)
+                    if region_lms:
+                        lm_hit = self._try_landmark_list(dl_client, region_lms, city, destination)
+                        if lm_hit:
+                            value, content = lm_hit
+                            return self._store(city, value, content, destination)
                     fast_lms = self._fast_deepseek_landmarks(config, city, destination)
                     lm_hit = self._try_landmark_list(dl_client, fast_lms, city, destination)
                     if lm_hit:

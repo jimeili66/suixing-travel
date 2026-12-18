@@ -1,19 +1,27 @@
-import {mountTripExport} from './trip-export.js?v=2';
-import {api,setCsrfToken} from './api.js';
+import {mountOrganizer} from './organizer.js?v=1';
+import {bindRouteEntry} from './home-routes.js?v=1';
+import {mountTripExport} from './trip-export.js?v=4';
+import {api,setCsrfToken,getTripRevisions,restoreTripRevision,askTripAssistant,updateTripDateRange,parseImportedGuide,applyImportedGuide,generatePackingList,getStopNearbyFood} from './api.js?v=5';
+import {attachPoiAutocomplete} from './poi-search.js?v=1';
+import {confirmedPlan,createAssistantStore,shouldFallbackToAssistant,buildReplacementStopChanges,mapAssistantSimulation,assistantThreadHTML} from './assistant.js?v=plan-2';
 import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summarizeCandidateWarnings,planningFormNotes} from './planning-inputs.js?v=sim-confirm-1';
 import {mountTripMap} from './maps.js?v=inline-map-20261116';
 import {createInlineMap} from './inline-map.js?v=expired-stops-1';
 import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=ai-wait-1';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=ai-compact-1';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=recovery2';
 import {createWeatherSearch} from './weather-search.js';
 import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-20261118';
 import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
 import {mountPlaceIntroduction} from './place-introduction.js?v=route-links-1';
 import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js?v=place-area-photo-2';
-import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=cached-photo-recheck-1';
+import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=parallel-photos-1';
 import {expandPlacePhoto} from './place-detail-motion.js?v=place-expand-1';
 import {mountCoverGallery} from './cover-gallery.js?v=place-area-photo-2';
-import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML} from './render.js?v=dashboard-audit-fixes-1';
+import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML,dayStripHTML} from './render.js?v=recovery1';
+import {addPackingItem} from './packing-items.js';
+import {mountExplore} from './home-explore.js?v=routes-1';
+import {startHomePlan} from './home-plan.js?v=1';
+import {buildHomeTrip,matchHomeTrips,dashboardIcon,homeDashboardHTML} from './home-dashboard.js?v=themes-1';
 import {startLiveClock,renderLiveClock,setClockPreview} from './live-clock.js?v=aligned-clock-20261116';
 import {scheduleAt} from './schedule-clock.js?v=expired-stops-1';
 import {createTimePreview,previewTime} from './time-preview.js?v=time-preview-20261116';
@@ -22,6 +30,17 @@ import {futureTimeStatus,futureDefaults,shiftDate,beijingTime} from './future-sc
 import {mountDatePickers} from './date-picker.js?v=ios26-cal-1';
 
 const state = {user:null,capabilities:{},trips:[],trip:null,date:null,dashboard:null,simulation:null,loadId:0,heroContext:null,timePreview:null,tripLoading:false};
+const assistantStore = createAssistantStore();
+function renderAssistantThread({loading=false}={}){
+  const outcome=$('#simulate .outcome');if(!outcome)return;
+  let box=outcome.querySelector('.assistant-reply-box');
+  const messages=state.trip && state.date?assistantStore.get(state.trip.id,state.date):[];
+  const html=assistantThreadHTML(messages,{canMutate:editable() && !state.timePreview,loading});
+  if(!html){box?.remove();return;}
+  if(!box){box=document.createElement('div');box.className='assistant-reply-box';outcome.append(box);}
+  box.innerHTML=html;
+  box.scrollTop=box.scrollHeight;
+}
 const coverGallery=mountCoverGallery($('#today'));
 mountPlacePhotoLookup({request:api,context:()=>state.user && state.trip && !state.tripLoading
   ? {accountId:state.user.id,tripId:state.trip.id,version:state.trip.version}:null,
@@ -33,12 +52,42 @@ mountPlacePhotoLookup({request:api,context:()=>state.user && state.trip && !stat
     }
     coverGallery.addPhoto(photo,context,id);
   }});
-function renderDay(dashboard){renderDashboard(dashboard,state.user);coverGallery.update(dashboard,state.user?.id);}
+function renderDayStrip(){
+  const dayStrip=$('#dayStrip');
+  if(!dayStrip || !state.trip)return;
+  const days=state.trip.days || [];
+  const temporal=state.timePreview?.dashboard?.preview?.mode==='TIME_PREVIEW';
+  dayStrip.innerHTML=dayStripHTML(days,state.date,{tripId:state.trip.id,getDayAiStatus:(tripId,date)=>timelineController.getDayAiStatus(tripId,date),showGenerateAll:!temporal});
+  dayStrip.hidden=!days.length;
+}
+const rainRequests=new WeakMap();
+async function loadRain(dashboard){
+  const weather=dashboard?.conditions?.weather,date=dashboard?.day?.date;
+  if(document.body.dataset.page!=='map' || !hasWeatherData(weather) || weather.rainProbability!=null ||
+    !date || !dashboard.trip?.id || weather.date!==date || weather.appliesToItineraryDate===false)return;
+  let request=rainRequests.get(dashboard);
+  if(!request){
+    request=api(`/trips/${encodeURIComponent(dashboard.trip.id)}/days/${encodeURIComponent(date)}/rain`);
+    rainRequests.set(dashboard,request);
+  }
+  try{
+    const data=await request;
+    if(data.date!==date || !Number.isFinite(data.probability)){rainRequests.delete(dashboard);return;}
+    if(displayedDashboard()!==dashboard || dashboard.conditions.weather!==weather)return;
+    dashboard.conditions.weather={...weather,rainProbability:data.probability,rainSource:'Open-Meteo',rainScope:data.scope};
+    renderConditions(dashboard.conditions,{date,city:dashboard.trip.city,dataMode:dashboard.trip.dataMode,timePreview:!!dashboard.preview});
+    renderGuideWeather(document,weatherAnnotation(timelineController.getResult() || guideStore.get()));
+  }catch{rainRequests.delete(dashboard);}
+}
+function renderDay(dashboard){void loadRain(dashboard);renderDashboard(dashboard,state.user,state.trip?.days,{getDayAiStatus:(tripId,date)=>timelineController.getDayAiStatus(tripId,date)});coverGallery.update(dashboard,state.user?.id);}
 const guideStore=createGuideStore();let guideDialogActive=false;
 let introductionDialogActive=false;
 const guideContext=()=>state.user && state.trip && state.date?{accountId:state.user.id,tripId:state.trip.id,date:state.date,version:state.trip.version,loadEpoch:state.loadId}:null;
-const timelineController=createAITimeline({getContext:()=>state.user && state.trip && state.date?{...guideContext(),accountId:state.user.id,loadEpoch:state.loadId}:null,request:api,onChange:renderAITimelineState,onWeather:weather=>applyWeatherConditions({weather}),onSaved:async()=>{try{await refresh();notify('AI建议已保存到今日正式行程。');}catch(error){notify(`行程已保存，但页面刷新失败：${error.message}。请点击刷新。`);}}});
-function weatherAnnotation(guide){return guide && !hasWeatherData(state.dashboard?.conditions?.weather)?{...guide,weather:null,weatherAdvice:''}:guide;}
+const timelineController=createAITimeline({getContext:()=>state.user && state.trip && state.date?{...guideContext(),accountId:state.user.id,loadEpoch:state.loadId}:null,request:api,onChange:renderAITimelineState,onWeather:weather=>{if(hasWeatherData(weather))applyWeatherConditions({weather});},onDayStatusChange:()=>renderDayStrip(),onSaved:async()=>{try{await refresh();notify('已保存到今日正式行程。');}catch(error){notify(`行程已保存，但页面刷新失败：${error.message}。请点击刷新。`);}}});
+function weatherAnnotation(guide){
+  if(!hasWeatherData(state.dashboard?.conditions?.weather))return guide?{...guide,weather:null,weatherAdvice:''}:null;
+  return hasWeatherData(guide?.weather)?guide:null;
+}
 function renderAITimelineState(update){
   const body=$('.integration-timeline');if(!body || !state.dashboard)return;
   if(update.tickOnly && update.status==='LOADING'){
@@ -63,7 +112,7 @@ function renderAITimelineState(update){
   const clockView=scheduleAt(state.dashboard);
   const result=update.result && !update.result.isProposal?{...update.result,stops:clockView.stops,legs:clockView.legs}:update.result;
   body.setAttribute('aria-busy',String(busy));
-  body.innerHTML=timelineStatusHTML(update)+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner(),pending:busy}):clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
+  body.innerHTML=timelineStatusHTML(update)+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner(),pending:busy}):busy?'':clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
   document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{button.disabled=busy;button.textContent=busy?'正在生成攻略…':'AI攻略';});
   renderGuideWeather(document,weatherAnnotation(update.result || guideStore.get()));
   if(update.status==='LOADING' && (focusInFlow || document.activeElement===document.body)){
@@ -73,10 +122,37 @@ function renderAITimelineState(update){
     body.querySelector('[data-ai-status-panel]')?.focus({preventScroll:true});
   }
 }
+let activeBatch=null;
+async function generateAllEmptyDays(){
+  if(!requireTrip())return;
+  if(state.timePreview)return notify('请先返回实时，再生成正式行程攻略。');
+  const {tripId,accountId}=guideContext();
+  if(activeBatch?.tripId===tripId && activeBatch.accountId===accountId)return notify('正在规划中，请勿重复点击。');
+  const queue=state.trip.days.filter(day=>!day.stops.length &&
+    timelineController.getDayAiStatus(tripId,day.date)!=='ready' && !timelineController.isPending(tripId,day.date));
+  if(!queue.length)return notify('没有待规划的日期，请查看已生成的方案或等待当前任务完成。');
+  const batch=activeBatch={tripId,accountId};
+  const current=()=>activeBatch===batch && state.user?.id===accountId && state.trip?.id===tripId && !state.timePreview;
+  const failures=[];
+  async function worker(){
+    while(current() && queue.length){
+      const {date}=queue.shift();
+      if(!state.trip.days.some(d=>d.date===date&&!d.stops.length) || timelineController.isPending(tripId,date))continue;
+      const ok=await timelineController.run({targetContext:{...guideContext(),date}});
+      if(!ok)failures.push(date.slice(5));
+    }
+  }
+  notify(`正在为 ${queue.length} 天分批规划，每次最多两天。`);
+  try{
+    await Promise.all([worker(),worker()]);
+    if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
+  }finally{if(activeBatch===batch)activeBatch=null;}
+}
 function returnOriginalTimeline(){
   timelineController.invalidate();
   document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{delete button.dataset.pending;button.removeAttribute('aria-busy');});
   renderAITimelineState({status:'IDLE',result:null});
+  renderDayStrip();
   document.querySelector('[data-action="ai-guide"]')?.focus({preventScroll:true});
 }
 async function copyAITimeline(){
@@ -123,6 +199,7 @@ function revealRouteTarget(target){
 }
 function revealTimelineStop(id){
   if(!routeStopIsVisible(id))return;
+  setActivePage('today');
   const card=[...document.querySelectorAll('.integration-timeline [data-route-stop]')].find(row=>row.dataset.routeStop===id);
   if(!card)return notify('当前时间轴没有这站，请查看原行程。');
   document.querySelector('.integration-timeline [data-route-selected]')?.removeAttribute('data-route-selected');
@@ -131,6 +208,7 @@ function revealTimelineStop(id){
 }
 async function revealMapStop(id){
   if(!routeStopIsVisible(id))return;
+  setActivePage('map');
   const panel=$('#tripMapPanel'),context=displayedDashboard();
   revealRouteTarget(panel);
   const result=await inlineMap.focusStop(id);
@@ -233,6 +311,7 @@ function applyWeatherConditions(conditions){
   if(incoming?.sourceType==='WEB_SEARCH' && existing?.sourceType==='WEB_SEARCH' && incoming.date===existing.date && incoming.city===existing.city && incoming.fetchedAt && existing.fetchedAt && new Date(incoming.fetchedAt)<new Date(existing.fetchedAt))return;
   state.dashboard.conditions={...previous,...conditions};
   if(!hasWeatherData(state.dashboard.conditions.weather)){guideStore.dropCache();timelineController.clearWeather();}
+  void loadRain(state.dashboard);
   renderConditions(state.dashboard.conditions,{date:state.date,city:state.trip.city,dataMode:state.trip.dataMode});
   renderGuideWeather(document,weatherAnnotation(timelineController.getResult() || guideStore.get()));
   if(weatherSearch.isPending())renderWeatherQueryState({pending:true,message:'正在联网查询实际今天天气，请稍候…'});
@@ -264,7 +343,7 @@ function dialog(title,content,bind) {
   if (!element.open) element.showModal();
   const cleanup=bind?.(element);
   const cleanupPickers=mountDatePickers(element);
-  dialogDisposer=()=>{cleanup?.();cleanupPickers?.();};
+  dialogDisposer=()=>{if(typeof cleanup==='function')cleanup();cleanupPickers?.();};
   requestAnimationFrame(() => element.querySelector('[autofocus],input,select,textarea,button')?.focus());
   return element;
 }
@@ -274,7 +353,7 @@ function showError(error, element = $('#appDialog')) {
   const target = element?.open && element.querySelector('.dialog-error');
   if (target) { target.textContent = message; target.hidden = false; target.scrollIntoView({block:'nearest'}); }
   else notify(message);
-  if (error.status === 401) {timePreview.reset();if(introductionDialogActive)closeDialog();invalidateHeroImage();++state.loadId;state.user=null;setCsrfToken('');weatherSearch.invalidate();timelineController.invalidate({clearCache:true});guideStore.clear();renderGuideWeather(document,null);renderShell(null,state.capabilities);}
+  if (error.status === 401) {timePreview.reset();if(introductionDialogActive)closeDialog();++state.loadId;state.user=null;state.trips=[];setCsrfToken('');assistantStore.clearAll();clearActiveTrip('请登录后查看你的行程。');renderGuideWeather(document,null);renderShell(null,state.capabilities);$('#pageHomePanel')?.replaceChildren();setActivePage('home');}
 }
 async function pending(element,task) {
   if (element.dataset.pending) return;
@@ -303,10 +382,12 @@ function dateForTrip(trip) {
   return trip.days.find(day=>day.date===today)?.date || trip.days[0]?.date || trip.startDate;
 }
 async function loadTrip(id,date) {
+  const switchingTrip=Boolean(state.trip?.id && state.trip.id!==id);
   timePreview.reset();
   invalidateHeroImage();
   weatherSearch.invalidate();
-  timelineController.invalidate();if(state.dashboard)renderAITimelineState({status:'IDLE',result:null});
+  if(switchingTrip){activeBatch=null;timelineController.invalidateAll({clearCache:true});}
+  if(state.dashboard)renderAITimelineState({status:'IDLE',result:null});
   if(guideDialogActive || introductionDialogActive)closeDialog();
   guideStore.setContext(null);renderGuideWeather(document,null);
   const loadId=++state.loadId,accountId=state.user?.id;
@@ -321,13 +402,15 @@ async function loadTrip(id,date) {
   const nextGuideContext={accountId,tripId:trip.id,date:chosenDate,version:dashboard.trip.version,loadEpoch:loadId};
   if(guideDialogActive && guideKey(guideContext())!==guideKey(nextGuideContext))closeDialog();
   state.trip={...trip,...dashboard.trip,days:trip.days};state.date=chosenDate;state.dashboard=dashboard;state.simulation=null;
+  void loadOrganizer();
   guideStore.setContext(guideContext());
   renderDay(dashboard);
   updateScheduleWindow();
   loadInlineMap(dashboard);
-  void timelineController.restore();
+  state.timelineRestore=timelineController.restore();
   renderGuideWeather(document,weatherAnnotation(guideStore.get()));
   $('#simResult').textContent='尚未预览调整。预览不会修改正式行程。';
+  renderAssistantThread();
   document.querySelectorAll('.scene').forEach(el=>el.classList.remove('active'));
   try {localStorage.setItem('suixing:lastTrip',id);}catch{}
   if(state.user){state.heroContext={accountId:state.user.id,tripId:state.trip.id,city:state.trip.city,...heroDestination(dashboard),version:state.trip.version,loadEpoch:loadId};void heroImage.load();}
@@ -340,19 +423,26 @@ async function refreshRoutesDialog() {
   await api(`${path()}/days/${enc(state.date)}/refresh-routes`,{method:'POST',body:expected()});
   await refresh();notify('交通时间已更新，原有参观时间保持不变。');
 }
+const loadOrganizer=mountOrganizer({state,dialog,closeDialog,formSubmit,pending,notify});
 function clearActiveTrip(message){
+  activeBatch=null;
   timePreview.reset();invalidateHeroImage();++state.loadId;
   state.trip=null;state.dashboard=null;state.date=null;state.simulation=null;state.tripLoading=false;
   weatherSearch.invalidate();timelineController.invalidate({clearCache:true});guideStore.setContext(null);
+  renderAssistantThread();
   try{localStorage.removeItem('suixing:lastTrip');}catch{}
+  void loadOrganizer();
   renderEmpty(message);
 }
 async function loadTrips(preferred,preferredDate) {
   state.trips=await api('/trips');
-  if(!state.trips.length){clearActiveTrip('还没有行程，点击“新建行程”开始。');return;}
-  let saved;try {saved=localStorage.getItem('suixing:lastTrip');}catch{}
-  const id=state.trips.find(trip=>trip.id===(preferred || saved))?.id || state.trips[0].id;
-  await loadTrip(id,preferredDate);
+  if(!state.trips.length)clearActiveTrip('还没有行程，点击“新建行程”开始。');
+  else {
+    let saved;try {saved=localStorage.getItem('suixing:lastTrip');}catch{}
+    const id=state.trips.find(trip=>trip.id===(preferred || saved))?.id || state.trips[0].id;
+    await loadTrip(id,preferredDate);
+  }
+  if(document.body.dataset.page==='home')renderHomePagePanel();
 }
 async function authenticated(user) {
   timePreview.reset();
@@ -379,8 +469,9 @@ function accountDialog() {
   const adminLink=state.user.isAdmin?'<a class="txt-btn" href="/admin/users">账号管理</a>':'';
   dialog('当前账户',`<p>${e(state.user.displayName || state.user.username)}（${e(state.user.username)}）</p><p>行程按账户私有保存。</p><div class="dialog-actions">${adminLink}<button type="button" class="danger-btn" id="logoutBtn">退出登录</button></div>`,el=>el.querySelector('#logoutBtn').addEventListener('click',()=>pending(el,async()=>{
     timePreview.reset();invalidateHeroImage();++state.loadId;
-    await api('/auth/logout',{method:'POST'});setCsrfToken('');state.user=null;state.trip=null;state.dashboard=null;state.simulation=null;weatherSearch.invalidate();timelineController.invalidate({clearCache:true});guideStore.clear();++state.loadId;
-    closeDialog();renderShell(null,state.capabilities);renderEmpty('请登录、注册或明确选择进入演示。');authDialog();
+    await api('/auth/logout',{method:'POST'});setCsrfToken('');state.user=null;state.trips=[];assistantStore.clearAll();
+    closeDialog();clearActiveTrip('请登录、注册或明确选择进入演示。');renderShell(null,state.capabilities);
+    $('#pageHomePanel')?.replaceChildren();setActivePage('home');
   })));
 }
 async function tripsDialog() {
@@ -401,14 +492,26 @@ function confirmTripDelete(trip){
   dialog('删除行程',`<p><strong>${e(trip.title)}</strong><br>${tripDateLabel(trip)}</p><p>删除后，这份行程会从列表移到回收站，可随时恢复。同行成员在恢复前也无法打开它。</p><div class="dialog-actions"><button type="button" data-action="trips">取消</button><button type="button" class="trip-remove" data-confirm-trip-delete>移到回收站</button></div>`,el=>{
     el.querySelector('[data-confirm-trip-delete]').addEventListener('click',()=>pending(el,async()=>{
       await api(`/trips/${enc(trip.id)}`,{method:'DELETE',body:{expectedVersion:trip.version}});
-      if(state.trip?.id===trip.id){
-        clearActiveTrip('当前行程已移到回收站。请选择其他行程，或新建一份。');
-        await loadTrips().catch(()=>{});
-      }
+      state.trips=state.trips.filter(t=>t.id!==trip.id);
+      const active=state.trip?.id===trip.id;
+      if(active)clearActiveTrip('当前行程已移到回收站。请选择其他行程，或新建一份。');
+      if(el.open)closeDialog();
+      await syncTripPanels(active);
       notify('行程已移到回收站。');
-      if(el.open)await tripsDialog();
+      if(document.body.dataset.page!=='trips' && !el.open)await tripsDialog();
     }));
   });
+}
+async function syncTripPanels(reselect,preferred){
+  if(reselect){
+    try{await loadTrips(preferred);}
+    catch(error){showError(error);}
+  }else{
+    try{state.trips=await api('/trips');}
+    catch(error){showError(error);}
+  }
+  if(document.body.dataset.page==='trips')await renderTripsPagePanel({reload:false});
+  else if(document.body.dataset.page==='home')renderHomePagePanel();
 }
 async function tripTrashDialog(){
   if(!state.user)return authDialog();
@@ -418,7 +521,7 @@ async function tripTrashDialog(){
       const trip=deleted.find(item=>item.id===btn.dataset.restoreTrip);
       if(!trip)return;
       await api(`/trips/${enc(trip.id)}/restore`,{method:'POST',body:{expectedVersion:trip.version}});
-      if(!state.trip)await loadTrips(trip.id).catch(()=>{});
+      await syncTripPanels(!state.trip,trip.id);
       notify('行程已恢复。');
       if(el.open)await tripTrashDialog();
     })));
@@ -429,12 +532,32 @@ function createTripDialog() {
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   dialog('新建行程',`<form>${field('行程名称','title','','text','required maxlength="120"')}${field('城市','city','','text','required maxlength="80"')}${field('城市行政代码（可选）','adcode','','text','maxlength="12"')}${select('出行身份','contextMode',[['LOCAL','本地出行'],['VISITOR','外地游客']],'VISITOR')}${field('开始日期','startDate',today,'date','required')}${field('结束日期（最多 14 天）','endDate',today,'date','required')}<button type="submit" class="primary-btn">创建行程</button></form>`,el=>formSubmit(el,async data=>{
     const body=Object.fromEntries(data);if(!body.adcode)delete body.adcode;
-    const trip=await api('/trips',{method:'POST',body});await loadTrip(trip.id);closeDialog();notify('行程已创建，可添加今日节点。');
+    if(body.startDate&&body.endDate&&body.startDate>body.endDate)throw new Error('出发日期晚于结束日期');
+    const trip=await api('/trips',{method:'POST',body});await loadTrips(trip.id);closeDialog();setActivePage('today');notify('行程已创建，可添加今日节点。');
   }));
 }
 function datesDialog() {
   if(!requireTrip())return;
   dialog('选择日期',`<div class="date-list">${state.trip.days.map(day=>`<button type="button" data-date="${e(day.date)}" ${day.date===state.date?'aria-current="date"':''}>${e(day.date)}${day.date===state.date?' · 当前':''}</button>`).join('')}</div>`,el=>el.querySelectorAll('[data-date]').forEach(btn=>btn.addEventListener('click',()=>pending(el,async()=>{await loadTrip(state.trip.id,btn.dataset.date);closeDialog();}))));
+}
+function editDateRangeDialog() {
+  if(!requireTrip())return;
+  if(!editable())return notify('当前身份仅可查看，不能修改行程日期。');
+  const trip=state.trip;
+  dialog('修改行程起止日期',`<p>可自由调整出发日期与结束日期（连续 1–14 天）。已有站点会按天数顺序自动平移；延长天数会新增空白天，缩短天数会移除末尾多余天（随时可通过「历史版本」恢复）。</p><form>${field('开始日期','startDate',trip.startDate,'date','required')}${field('结束日期（最多 14 天）','endDate',trip.endDate,'date','required')}<div class="dialog-actions"><button type="submit" class="primary-btn">保存日期</button></div></form>`,el=>formSubmit(el,async data=>{
+    const startDate=String(data.get('startDate') || '').trim();
+    const endDate=String(data.get('endDate') || '').trim();
+    if(!startDate || !endDate)throw new Error('请选择开始和结束日期');
+    if(startDate>endDate)throw new Error('出发日期晚于结束日期');
+    const diffDays=Math.round((Date.parse(`${endDate}T00:00:00Z`)-Date.parse(`${startDate}T00:00:00Z`))/86400000);
+    if(diffDays>=14)throw new Error('行程日期应为连续1至14天');
+    const updated=await updateTripDateRange(trip.id,{...expected(),startDate,endDate});
+    const nextDate=updated.days.some(d=>d.date===state.date)?state.date:updated.startDate;
+    await loadTrip(updated.id,nextDate);
+    closeDialog();
+    notify(`行程日期已更新为 ${updated.startDate} 至 ${updated.endDate}（共 ${updated.days.length} 天）。`);
+    if(document.body.dataset.page==='trips')renderTripsPagePanel();
+  }));
 }
 function preferencesDialog() {
   if(!requireTrip())return;
@@ -456,11 +579,15 @@ function stopDialog(id) {
   if(stop && ['COMPLETED','SKIPPED'].includes(stop.status))return notify('已完成和已跳过的历史记录不能改写。');
   const start=stop?localTime(stop.plannedStartAt):`${state.date}T09:00`;
   const end=stop?localTime(stop.plannedEndAt):`${state.date}T10:00`;
-  dialog(stop?'编辑节点':'添加节点',`<form>${field('名称','title',stop?.title || '','','required maxlength="160"')}${select('类型','kind',[['ATTRACTION','景点'],['MEAL','用餐'],['REST','休息'],['PERFORMANCE','演出'],['CUSTOM','自定义']],stop?.kind || 'ATTRACTION')}${field('计划开始（北京时间）','start',start,'datetime-local','required')}${field('计划结束（北京时间）','end',end,'datetime-local','required')}${field('最短停留（分钟）','minDurationMinutes',stop?.minDurationMinutes || 15,'number','required min="1" max="1440"')}${field('地点名称','placeName',stop?.place?.name || '','','maxlength="160"')}${field('地址','address',stop?.place?.address || '','','maxlength="500"')}${field('纬度（可选）','lat',stop?.place?.lat ?? '','number','min="-90" max="90" step="any"')}${field('经度（可选）','lon',stop?.place?.lon ?? '','number','min="-180" max="180" step="any"')}${select('坐标系统','coordSystem',[['GCJ02','GCJ02（高德）'],['WGS84','WGS84']],stop?.place?.coordSystem || 'GCJ02')}${select('室内属性','indoor',[['','未知'],['true','室内'],['false','室外']],stop?.place?.indoor==null?'':String(stop.place.indoor))}${field('到达截止（可选）','deadline',localTime(stop?.arrivalDeadline),'datetime-local')}<label class="check"><input type="checkbox" name="mustKeep" ${stop?.mustKeep?'checked':''}>必须保留</label><label class="check"><input type="checkbox" name="timeLocked" ${stop?.timeLocked?'checked':''}>锁定时间</label><label>备注<textarea name="notes" rows="3" maxlength="3000">${e(planningFormNotes(stop))}</textarea></label><p class="form-note">开放时间和新相邻路段未核实时，推演会明确标记未知。</p><button type="submit" class="primary-btn" ${!editable()?'disabled':''}>保存节点</button></form>`,el=>formSubmit(el,async data=>{
-    const changes=buildStopChanges(data,{stop,date:state.date,arrivalBufferMinutes:state.trip.preferences.arrivalBufferMinutes});
-    await api(id?`${path()}/stops/${enc(id)}`:`${path()}/stops`,{method:id?'PATCH':'POST',body:id?{...expected(),changes}:{...expected(),date:state.date,stop:changes}});
-    await refresh();closeDialog();notify('节点已保存。');
-  }));
+  dialog(stop?'编辑节点':'添加节点',`<form>${field('名称','title',stop?.title || '','','required maxlength="160"')}${select('类型','kind',[['ATTRACTION','景点'],['MEAL','用餐'],['REST','休息'],['PERFORMANCE','演出'],['CUSTOM','自定义']],stop?.kind || 'ATTRACTION')}${field('计划开始（北京时间）','start',start,'datetime-local','required')}${field('计划结束（北京时间）','end',end,'datetime-local','required')}${field('最短停留（分钟）','minDurationMinutes',stop?.minDurationMinutes || 15,'number','required min="1" max="1440"')}<div class="poi-suggest-wrap">${field('地点名称','placeName',stop?.place?.name || '','','maxlength="160" placeholder="输入关键词可自动联想地点"')}<div class="poi-suggest-list" role="listbox" aria-label="地点联想建议" hidden></div></div>${field('地址','address',stop?.place?.address || '','','maxlength="500"')}${field('纬度（可选）','lat',stop?.place?.lat ?? '','number','min="-90" max="90" step="any"')}${field('经度（可选）','lon',stop?.place?.lon ?? '','number','min="-180" max="180" step="any"')}${select('坐标系统','coordSystem',[['GCJ02','GCJ02（高德）'],['WGS84','WGS84']],stop?.place?.coordSystem || 'GCJ02')}${select('室内属性','indoor',[['','未知'],['true','室内'],['false','室外']],stop?.place?.indoor==null?'':String(stop.place.indoor))}${field('到达截止（可选）','deadline',localTime(stop?.arrivalDeadline),'datetime-local')}<label class="check"><input type="checkbox" name="mustKeep" ${stop?.mustKeep?'checked':''}>必须保留</label><label class="check"><input type="checkbox" name="timeLocked" ${stop?.timeLocked?'checked':''}>锁定时间</label><label>备注<textarea name="notes" rows="3" maxlength="3000">${e(planningFormNotes(stop))}</textarea></label><p class="form-note">开放时间和新相邻路段未核实时，推演会明确标记未知。</p><button type="submit" class="primary-btn" ${!editable()?'disabled':''}>保存节点</button></form>`,el=>{
+    const cleanupPoi=attachPoiAutocomplete(el,{city:state.trip?.city || '',request:api});
+    formSubmit(el,async data=>{
+      const changes=buildStopChanges(data,{stop,date:state.date,arrivalBufferMinutes:state.trip.preferences.arrivalBufferMinutes});
+      await api(id?`${path()}/stops/${enc(id)}`:`${path()}/stops`,{method:id?'PATCH':'POST',body:id?{...expected(),changes}:{...expected(),date:state.date,stop:changes}});
+      await refresh();closeDialog();notify('节点已保存。');
+    });
+    return cleanupPoi;
+  });
 }
 function progressDialog(action,id) {
   if(!requireValidTime())return;
@@ -490,17 +617,115 @@ async function simulate(scenario,parameters={}) {
     $('#simResult').textContent=result.status==='NEEDS_INPUT'?'需要补充信息，请查看问题后重新描述。':result.status==='NO_SOLUTION'?'当前约束下没有可采纳方案，请查看冲突。':`已生成 ${result.candidates.length} 个预览方案；正式行程未更改。`;
   }catch(error){$('#simResult').textContent=`推演未完成：${errorMessage(error)}`;throw error;}
 }
-async function customSimulate() {
-  if(!requireValidTime())return;
-  if(state.timePreview)return notify('请先返回实时，再调整正式行程。');
+async function askAssistant(text){
   if(!requireTrip())return;
-  const text=$('#customInput').value.trim();if(!text)return notify('请输入具体变化，例如“当前延后30分钟”。');
-  const parsed=await api(`${path()}/changes/parse`,{method:'POST',body:{date:state.date,text}});
-  if(parsed.status!=='READY'){
-    $('#simResult').textContent=(parsed.questions || []).join('；') || '请补充明确的变更与分钟数。';
-    dialog('请补充行程变更',`<p>${String(parsed.mode || '').startsWith('LLM')?'模型解析 · 规则排程':'规则解析模式'}</p><p>${e(parsed.summary || '')}</p><ul>${(parsed.questions || []).map(q=>`<li>${e(typeof q==='string'?q:q.message || JSON.stringify(q))}</li>`).join('')}</ul><p>关闭后修改原描述再推演。</p>`);return;
+  const tripId=state.trip.id,date=state.date;
+  if($('#simulateBtn')?.dataset.asking)return;
+  const history=assistantStore.historyForRequest(tripId,date);
+  assistantStore.append(tripId,date,{role:'user',content:text});
+  $('#customInput').value='';
+  $('#simResult').textContent='AI 助手思考中…';
+  renderAssistantThread({loading:true});
+  const btn=$('#simulateBtn');
+  if(btn){btn.dataset.asking='true';btn.disabled=true;}
+  try{
+    const res=await askTripAssistant(tripId,{date,text,history});
+    if(state.trip?.id!==tripId || state.date!==date)return;
+    assistantStore.append(tripId,date,{role:'assistant',content:res.reply || '已收到，请告诉我你需要什么帮助。',suggestedAction:res.suggestedAction || null});
+    $('#simResult').textContent=res.suggestedAction?'AI 助手已给出可执行建议，可点击下方按钮应用。':'AI 助手已回复。';
+    renderAssistantThread();
+  }catch(error){
+    if(state.trip?.id!==tripId || state.date!==date)return;
+    const msg=errorMessage(error);
+    assistantStore.append(tripId,date,{role:'assistant',content:error.status===422?msg:`暂时无法联系 AI 助手：${msg}`,suggestedAction:null});
+    $('#simResult').textContent=error.status===422?'请调整规划条件后重试。':`AI 助手未响应：${msg}`;
+    renderAssistantThread();
+  }finally{
+    if(btn){delete btn.dataset.asking;btn.disabled=false;}
   }
-  await simulate(parsed.scenario,parsed.parameters);
+}
+async function applyAssistantAction(action){
+  if(!action || !requireTrip())return;
+  if(state.timePreview)return notify('请先返回实时，再调整正式行程。');
+  if(action.type==='SIMULATE'){
+    const {scenario,parameters}=mapAssistantSimulation(action,state.dashboard);
+    await simulate(scenario,parameters);
+    return;
+  }
+  if(!editable())return notify('当前账户没有编辑此行程的权限。');
+  if(action.type==='PLAN_TRIP'){
+    const {id}=state.user;
+    const source=state.trip.id,date=state.date;
+    const messages=assistantStore.get(source,date);
+    const last=messages.at(-1);
+    if(!last || last.suggestedAction!==action || action.saving)return;
+    action.saving=true;
+    $('#simResult').textContent='正在保存路线…';
+    try{
+      const result=await api('/home/routes/'+enc(action.token)+'/confirm',{method:'POST'});
+      last.suggestedAction=null;
+      last.content+='\n已排入行程。';
+      if(state.user?.id!==id || state.trip?.id!==source || state.date!==date)return;
+      renderAssistantThread();
+      $('#customInput').value='';
+      $('#simResult').textContent='已排入行程。';
+      await loadTrips(result.id,result.date);
+      setActivePage('today');
+      notify('已排入行程，按日期查看每天的安排。');
+    }catch(error){
+      if(state.trip?.id===source && state.date===date)$('#simResult').textContent=errorMessage(error);
+      throw error;
+    }finally{action.saving=false;}
+    return;
+  }
+  const stop=stopById(action.targetStopId);
+  if(!stop)return notify('目标站点已不在当前日期行程中，请刷新后重试。');
+  if(action.type==='REPLACE_STOP'){
+    if(['COMPLETED','IN_PROGRESS'].includes(stop.status))return notify('已完成或进行中的站点不能直接替换。');
+    const changes=buildReplacementStopChanges(stop,action.replacement);
+    await api(`${path()}/stops/${enc(stop.id)}`,{method:'PATCH',body:{...expected(),changes}});
+    await refresh();
+    notify(`已替换为「${changes.title}」。`);
+    return;
+  }
+  if(action.type==='SKIP_STOP'){
+    if(!requireValidTime())return;
+    const current=stop.status==='IN_PROGRESS';
+    await api(`${path()}/stops/${enc(stop.id)}/skip`,{method:'POST',body:{...expected(),note:'AI 助手建议跳过',...(current?{confirmEndCurrent:true}:{})}});
+    await refresh();
+    notify(`已跳过「${stop.title}」。`);
+  }
+}
+async function customSimulate() {
+  if(!requireTrip())return;
+  const epoch=state.loadId;
+  const text=$('#customInput').value.trim();if(!text)return notify('请输入突发情况、换景点或直接向 AI 提问。');
+  const plan=confirmedPlan(assistantStore.get(state.trip.id,state.date),text);
+  if(plan)return applyAssistantAction(plan);
+  if(/排进去|排入行程|安排进去|规划路线|[天日]游/.test(text))return askAssistant(text);
+  const canParseDisruption=!state.timePreview && !scheduleWindow(displayedDashboard()).expired;
+  if(canParseDisruption){
+    try{
+      const parsed=await api(`${path()}/changes/parse`,{method:'POST',body:{date:state.date,text}});
+      if(epoch!==state.loadId)return;
+      if(parsed.status==='READY'){
+        await simulate(parsed.scenario,parsed.parameters);
+        return;
+      }
+      if(shouldFallbackToAssistant(parsed)){
+        await askAssistant(text);
+        return;
+      }
+    }catch(error){
+      if(epoch!==state.loadId)return;
+      if(shouldFallbackToAssistant(error)){
+        await askAssistant(text);
+        return;
+      }
+      throw error;
+    }
+  }
+  await askAssistant(text);
 }
 function messages(items) {return (items || []).map(item=>`<li>${e(typeof item==='string'?item:item.message || item.description || item.code)}</li>`).join('');}
 function showSimulation(result) {
@@ -573,7 +798,7 @@ function placeDetailsDialog(id,scope='itinerary',trigger){
   const start=time(stop.plannedStartAt),end=time(stop.forecastEndAt || stop.plannedEndAt);
   const overlay=`<div class="place-detail-caption"><div class="place-detail-city">${e(city)}${scope==='proposal'?' · 行程建议':scope==='simulation'?' · 时间模拟':''}</div><h2 data-place-title>${e(stop.title)}</h2><div class="place-detail-time" aria-label="计划时间">${start} – ${end}</div><button type="button" class="place-detail-more" data-place-more>查看攻略 <span aria-hidden="true">↓</span></button></div>`;
   dialog(stop.title,`
-    ${placePhotoHTML(photo,{detail:true,overlay,lookupId:scope!=='proposal' && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
+    ${placePhotoHTML(photo,{kind:stop.kind,detail:true,overlay,lookupId:scope!=='proposal' && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
     <div class="place-detail-body">
       ${address?`<p class="place-detail-address">${e(address)}</p>`:''}
       <section class="place-discovery"><h3 tabindex="-1">在其他平台看看</h3><p>搜索「${e(platform.query)}」。部分平台可能需要登录或在 App 打开。</p><div class="place-platforms">${platformCards}</div></section>
@@ -604,7 +829,8 @@ function placeDetailsDialog(id,scope='itinerary',trigger){
       });
     };
     if(official){
-      element.querySelector('[data-place-load-introduction]').addEventListener('click',startIntroduction,{once:true});
+      element.querySelector('[data-place-load-introduction]')?.addEventListener('click',startIntroduction,{once:true});
+      startIntroduction();
     }
     return ()=>{introductionDialogActive=false;cancelFlight?.();dispose?.();};
   });
@@ -614,9 +840,126 @@ function exportDialog() {
   const trip=state.trip,date=state.date;
   const content=`<label>导出范围<select autofocus data-export-scope>${date?`<option value="day">当前日期 · ${e(date)}</option>`:''}<option value="all">整趟行程</option></select></label>
     <label>行程文字<textarea data-export-preview rows="12" readonly></textarea></label>
-    <div class="dialog-actions"><button class="primary-btn" type="button" data-export-copy>一键复制</button></div>
+    <div class="dialog-actions export-actions"><button class="primary-btn" type="button" data-export-copy>一键复制</button><button type="button" class="txt-btn" data-export-ics>下载日历 (.ics)</button><button type="button" class="txt-btn" data-export-pdf>导出 PDF 路书</button></div>
     <p data-export-status role="status" aria-live="polite"></p>`;
-  dialog('导出行程文字',content,element=>mountTripExport(element,trip,date));
+  dialog('导出行程与 PDF 路书',content,element=>mountTripExport(element,trip,date));
+}
+async function nearbyFoodDialog(stopId) {
+  if(!requireTrip())return;
+  const stop=stopById(stopId);
+  if(!stop)return notify('未找到对应景点。');
+  dialog(`附近美食 · ${stop.title}`,`<div class="food-modal-body" data-food-body><p class="form-note">正在检索「${e(stop.place?.name || stop.title)}」周边 1.5km 热门美食…</p></div>`,async el=>{
+    const box=el.querySelector('[data-food-body]');
+    try{
+      const data=await getStopNearbyFood(state.trip.id,stopId);
+      const items=data.items || [];
+      if(!items.length){
+        box.innerHTML=`<p class="form-note">未检索到「${e(data.placeName)}」附近的餐厅，可尝试直接在高德地图搜索。</p>`;
+        return;
+      }
+      box.innerHTML=`<p class="form-note">按距离排序（${e(data.placeName)} 周边 ${Math.round((data.radiusMeters || 1500)/100)/10}km）：</p><div class="food-list">${items.map((item,idx)=>{
+        const dist=item.distanceMeters!=null?(item.distanceMeters<1000?`${item.distanceMeters}m`:`${(item.distanceMeters/1000).toFixed(1)}km`):'';
+        const navUrl=item.lon!=null && item.lat!=null?`https://uri.amap.com/marker?position=${item.lon},${item.lat}&name=${enc(item.name)}`:`https://uri.amap.com/search?keyword=${enc(`${state.trip.city} ${item.name}`)}`;
+        return `<div class="food-item"><div class="food-meta"><b>${e(item.name)}</b><div class="food-tags"><span>${e(item.cuisine)}</span>${dist?`<span>距 ${e(dist)}</span>`:''}${item.rating?`<span>★ ${e(item.rating)}</span>`:''}${item.avgCost?`<span>人均 ¥${e(item.avgCost)}</span>`:''}</div><small>📍 ${e(item.address)}</small></div><div class="food-actions"><a class="place-nav-ext-link" href="${e(navUrl)}" target="_blank" rel="noopener noreferrer">导航 ↗</a>${editable()?`<button type="button" class="primary-btn food-add-btn" data-add-food="${idx}">+ 加入行程</button>`:''}</div></div>`;
+      }).join('')}</div>`;
+      box.querySelectorAll('[data-add-food]').forEach(btn=>btn.addEventListener('click',()=>pending(btn,async()=>{
+        const picked=items[Number(btn.dataset.addFood)];
+        if(!picked)return;
+        const stops=(state.dashboard?.stops || []).filter(s=>s.status!=='SKIPPED');
+        const idx=stops.findIndex(s=>s.id===stop.id);
+        const nextStop=idx>=0?stops[idx+1]:null;
+        const baseEnd=new Date(stop.plannedEndAt || Date.now());
+        let startAt=new Date(baseEnd.getTime()+15*60000);
+        let duration=60;
+        if(nextStop && new Date(nextStop.plannedStartAt).getTime() < startAt.getTime()+duration*60000){
+          const lastStop=stops[stops.length-1];
+          startAt=new Date(new Date(lastStop.plannedEndAt).getTime()+15*60000);
+        }
+        const dayEnd=state.dashboard?.day?.endAt?new Date(state.dashboard.day.endAt):null;
+        if(dayEnd && startAt.getTime()+duration*60000 > dayEnd.getTime()){
+          const avail=Math.floor((dayEnd.getTime()-startAt.getTime())/60000);
+          duration=Math.max(20,Math.min(60,avail));
+        }
+        const endAt=new Date(startAt.getTime()+duration*60000);
+        await api(`${path()}/stops`,{method:'POST',body:{
+          ...expected(),date:state.date,
+          stop:{
+            title:picked.name,kind:'MEAL',
+            plannedStartAt:startAt.toISOString(),plannedEndAt:endAt.toISOString(),
+            durationMinutes:duration,minDurationMinutes:15,
+            notes:`${picked.cuisine}${picked.avgCost?` · 人均参考 ¥${picked.avgCost}`:''}`,
+            place:{name:picked.name,address:picked.address,indoor:true,...(picked.lon!=null && picked.lat!=null?{lon:picked.lon,lat:picked.lat,coordSystem:'GCJ02'}:{})},
+          },
+        }});
+        await refresh();
+        closeDialog();
+        notify(`已将「${picked.name}」加入今日行程。`);
+      })));
+    }catch(error){
+      box.innerHTML=`<p class="form-note">${e(errorMessage(error))}</p>`;
+    }
+  });
+}
+function importGuideDialog() {
+  if(!requireTrip())return;
+  if(!editable())return notify('当前身份仅可查看，不能导入行程。');
+  let parsedResult=null;
+  dialog('粘贴攻略一键导入',`<p>直接粘贴小红书、公众号或游记文字，AI 会自动拆出每天的景点、餐厅和地址。</p><label>攻略内容<textarea data-import-text rows="7" placeholder="例如：\nDay1 上午先去深圳湾公园看海，中午去蛇口吃蘩楼早茶，下午逛海上世界文化艺术中心，晚上去欢乐海岸看夜景…"></textarea></label><div class="dialog-actions"><button type="button" class="primary-btn" data-import-parse>✦ AI 解析攻略</button></div><div class="import-preview" data-import-preview hidden></div>`,el=>{
+    const textarea=el.querySelector('[data-import-text]');
+    const parseBtn=el.querySelector('[data-import-parse]');
+    const preview=el.querySelector('[data-import-preview]');
+    parseBtn.addEventListener('click',()=>pending(parseBtn,async()=>{
+      const text=textarea.value.trim();
+      if(text.length<6)return notify('请先粘贴至少 6 个字的攻略内容。');
+      preview.hidden=false;
+      preview.innerHTML='<p class="form-note">AI 正在解析景点与天数分配，请稍候…</p>';
+      try{
+        parsedResult=await parseImportedGuide(state.trip.id,text);
+        const daysHTML=parsedResult.days.map(d=>`<div class="import-day-block"><b>Day ${d.dayIndex} · ${e(d.date)}（${d.stops.length} 站）</b><ul>${d.stops.map(s=>`<li><strong>${e(s.title)}</strong><span>${s.visitMinutes} 分钟 · ${e(s.address)}</span></li>`).join('')}</ul></div>`).join('');
+        preview.innerHTML=`<p class="import-summary"><strong>${e(parsedResult.summary)}</strong></p>${daysHTML}<label>导入方式<select data-import-mode><option value="append">追加到对应日期现有安排后面</option><option value="replace">替换对应日期原有安排</option></select></label><div class="dialog-actions"><button type="button" class="primary-btn" data-import-apply>确认导入到行程</button></div>`;
+        preview.querySelector('[data-import-apply]').addEventListener('click',ev=>pending(ev.currentTarget,async()=>{
+          const mode=preview.querySelector('[data-import-mode]').value;
+          const updated=await applyImportedGuide(state.trip.id,{...expected(),mode,days:parsedResult.days});
+          await loadTrip(updated.id,parsedResult.days[0]?.date || state.date);
+          closeDialog();
+          notify(`已成功导入 ${parsedResult.totalStops} 个地点！`);
+        }));
+      }catch(error){
+        preview.innerHTML=`<p class="form-note">${e(errorMessage(error))}</p>`;
+      }
+    }));
+  });
+}
+function formatRevisionTime(value){
+  if(!value)return '时间未知';
+  try{return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));}catch{return String(value);}
+}
+function confirmRestoreRevision(revision){
+  if(!revision || !owner())return;
+  const versionLabel=revision.displayLabel || `v${revision.version}`;
+  dialog('恢复历史版本',`<p>确认将当前行程恢复至 <strong>${e(versionLabel)}</strong>（${e(formatRevisionTime(revision.createdAt))}）？</p><p>${e(revision.reason || '历史快照')}</p><p class="form-note">已完成和进行中的实际打卡记录会被保留；恢复操作会生成新的版本号，随时可再次撤销。</p><div class="dialog-actions"><button type="button" data-action="revisions">返回版本列表</button><button type="button" class="primary-btn" data-confirm-restore>确认恢复此版本</button></div>`,el=>{
+    el.querySelector('[data-confirm-restore]').addEventListener('click',()=>pending(el,async()=>{
+      await restoreTripRevision(state.trip.id,revision.id,state.trip.version);
+      closeDialog();await refresh();notify(`已恢复至 ${versionLabel}。`);
+    }));
+  });
+}
+async function revisionsDialog(){
+  if(!requireTrip())return;
+  const revisions=await getTripRevisions(state.trip.id);
+  const currentVersion=state.trip.version;
+  const listHTML=revisions.length?revisions.map(rev=>{
+    const isCurrent=rev.version===currentVersion;
+    const label=rev.displayLabel || `v${rev.version}`;
+    const summary=rev.reason || '行程更新';
+    return `<article class="revision-item${isCurrent?' is-current':''}"><div class="revision-meta"><b>${e(label)}</b><span>${e(formatRevisionTime(rev.createdAt))}</span>${rev.actor?`<span>${e(rev.actor)}</span>`:''}</div><p class="revision-summary">${e(summary)}</p><div class="revision-actions">${isCurrent?'<span class="revision-current">当前版本</span>':`<button type="button" class="txt-btn" data-restore-revision="${e(rev.id)}" ${owner()?'':'disabled'}>${owner()?'恢复此版本':'仅所有者可恢复'}</button>`}</div></article>`;
+  }).join(''):'<p class="empty-state">暂无历史版本记录。</p>';
+  dialog('历史版本',`<p class="form-note">每次保存、重排或采纳方案都会留存版本，可随时一键恢复。</p><div class="revision-list">${listHTML}</div>`,el=>{
+    el.querySelectorAll('[data-restore-revision]').forEach(btn=>btn.addEventListener('click',()=>{
+      const rev=revisions.find(item=>String(item.id)===btn.dataset.restoreRevision);
+      if(rev)confirmRestoreRevision(rev);
+    }));
+  });
 }
 
 const actions={
@@ -625,16 +968,43 @@ const actions={
   'time-settings':()=>timeSettingsDialog({mode:'preview',expired:scheduleWindow(displayedDashboard()).expired}),'reset-time':()=>timeSettingsDialog({expired:true}),'time-live':()=>timePreview.reset(),'time-weather':()=>state.timePreview?.at && timePreview.run(state.timePreview.displayAt || state.timePreview.at),
   'place-details':(id,element)=>placeDetailsDialog(id,element.dataset.placeScope,element),
   'hero-image-refresh':()=>{coverGallery.showCity();return heroImage.refresh();},'hero-image-restore':()=>{coverGallery.showCity();heroImage.restore();},
-  auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),preferences:()=>preferencesDialog(),
+  auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),'edit-date-range':()=>requireTrip() && editDateRangeDialog(),'switch-day':(_,el)=>{if(!requireTrip())return;const targetDate=el?.dataset?.date;if(!targetDate || targetDate===state.date)return;return loadTrip(state.trip.id,targetDate);},revisions:()=>requireTrip() && revisionsDialog(),'assistant-clear':()=>{if(state.trip && state.date){assistantStore.clear(state.trip.id,state.date);renderAssistantThread();$('#simResult').textContent='对话已清空。';}},preferences:()=>preferencesDialog(),
   refresh:()=>requireTrip() && refresh(),'weather-search':()=>requireTrip() && weatherSearch.run(),'refresh-routes':()=>refreshRoutesDialog(),'add-stop':()=>stopDialog(),'edit-stop':id=>stopDialog(id),complete:id=>progressDialog('complete',id),start:id=>progressDialog('start',id),skip:id=>progressDialog('skip',id),
-  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>requireValidTime() && timelineController.run(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-regenerate':()=>requireValidTime() && timelineController.run({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
-  report:()=>{$('#simulate').scrollIntoView({behavior:'smooth'});$('#customInput').focus();},
+  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>requireValidTime() && timelineController.run(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>requireValidTime() && timelineController.refresh(),'ai-itinerary-regenerate':()=>requireValidTime() && timelineController.run({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
+  report:()=>{setActivePage('assistant');$('#customInput')?.focus();},
   scenario:(_,el)=>{if(!requireTrip())return;document.querySelectorAll('.scene').forEach(btn=>btn.classList.toggle('active',btn===el));const scenario=el.dataset.scenario;const target= scenario==='QUEUE'?(state.dashboard.next || state.dashboard.current):state.dashboard.current;return simulate(scenario,scenario==='RAIN'?{}:{minutes:scenario==='DELAY'?30:scenario==='QUEUE'?45:25,...(target?{targetStopId:target.id}:{})});},
 };
 document.addEventListener('click',event=>{
-  const element=event.target.closest('[data-action]');if(!element)return;
+  const assistantBtn=event.target.closest('[data-assistant-action-index]');
+  if(assistantBtn){
+    event.preventDefault();
+    const index=Number(assistantBtn.dataset.assistantActionIndex);
+    const messages=state.trip && state.date?assistantStore.get(state.trip.id,state.date):[];
+    const action=messages[index]?.suggestedAction;
+    if(action && index===messages.length-1)pending(action.type==='PLAN_TRIP'?$('#simulate'):assistantBtn,()=>applyAssistantAction(action));
+    return;
+  }
+  const revBtn=event.target.closest('#openRevisionsBtn');
+  if(revBtn && !revBtn.dataset.action){
+    event.preventDefault();
+    if(state.timePreview)return notify('当前为时间模拟，点击“返回实时”后可操作正式行程。');
+    pending(revBtn,()=>requireTrip() && revisionsDialog());
+    return;
+  }
+  const element=event.target.closest('[data-action]');
+  if(!element){
+    if(!event.target.closest('button,a,input,select,textarea,summary,details,figcaption')){
+      const card=event.target.closest('.row[data-place-card]');
+      const detailsBtn=card?.querySelector('[data-action="place-details"]');
+      if(detailsBtn){
+        event.preventDefault();
+        pending(detailsBtn,()=>placeDetailsDialog(detailsBtn.dataset.id,detailsBtn.dataset.placeScope,card));
+      }
+    }
+    return;
+  }
   event.preventDefault();const action=actions[element.dataset.action];if(!action)return;
-  if(state.timePreview && !['time-settings','reset-time','time-live','time-weather','trips','trip-trash','dates','account','auth','hero-image-refresh','hero-image-restore','amap','map','inline-map-retry','route-timeline-stop','route-map-stop','place-details'].includes(element.dataset.action))return notify('当前为时间模拟，点击“返回实时”后可操作正式行程。');
+  if(state.timePreview && !['time-settings','reset-time','time-live','time-weather','trips','trip-trash','dates','switch-day','assistant-clear','account','auth','hero-image-refresh','hero-image-restore','amap','map','inline-map-retry','route-timeline-stop','route-map-stop','place-details'].includes(element.dataset.action))return notify('当前为时间模拟，点击“返回实时”后可操作正式行程。');
   pending(element,()=>action(element.dataset.id,element));
 });
 document.addEventListener('keydown',event=>{
@@ -652,16 +1022,338 @@ document.addEventListener('error',event=>{
 },true);
 $('#simulateBtn').addEventListener('click',()=>pending($('#simulate'),customSimulate));
 $('#customInput').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();$('#simulateBtn').click();}});
-document.querySelectorAll('.nav a').forEach(link=>link.addEventListener('click',()=>{
-  document.querySelectorAll('.nav a').forEach(a=>{a.classList.remove('active');a.removeAttribute('aria-current');});link.classList.add('active');link.setAttribute('aria-current','page');
+const PAGE_TABS=['home','today','map','assistant','trips'];
+function normalizePageTab(value){
+  const raw=String(value || '').replace(/^#/,'').trim().toLowerCase();
+  if(PAGE_TABS.includes(raw))return raw;
+  if(raw==='timeline')return 'today';
+  if(raw==='conditions')return 'map';
+  if(raw==='simulate')return 'assistant';
+  return 'home';
+}
+function fillHomeCity(city){
+  const input=$('#homeQuickPlanForm input[name="city"]');
+  if(!input)return;
+  input.value=city;
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+}
+
+async function openHomeTool(tool){
+  if(!requireTrip())return;
+  if(tool==='export')return exportDialog();
+  if(tool==='navigation')return navigationDialog();
+  if(tool==='packing'){
+    await setActivePage('trips');
+    $('.page-packing-card')?.scrollIntoView({block:'start'});
+    return;
+  }
+  if(tool==='map' || tool==='weather'){
+    setActivePage('map');
+    if(tool==='weather')$('#conditions')?.scrollIntoView({block:'start'});
+    return;
+  }
+  if(tool==='assistant'){
+    setActivePage('assistant');
+    $('#customInput')?.focus();
+    return;
+  }
+  setActivePage('today');
+  if(tool==='import')return importGuideDialog();
+  if(tool==='ai-guide' && requireValidTime())return timelineController.run();
+}
+
+function enterHomePlan(id){
+  if(state.trip?.id!==id || state.tripLoading || !state.user)return;
+  const epoch=state.loadId;
+  setActivePage('today');
+  void startHomePlan({
+    trip:state.trip,date:state.date,restore:state.timelineRestore,timeline:timelineController,
+    current:()=>state.loadId===epoch && state.trip?.id===id && !state.timePreview && document.body.dataset.page==='today',
+    validTime:requireValidTime,
+    reveal:()=>$('.integration-timeline')?.scrollIntoView({block:'nearest'}),
+  }).catch(error=>showError(error));
+}
+
+async function resumeHomeTrip(id,plan=false){
+  await loadTrip(id);
+  if(state.trip?.id!==id)return;
+  if(plan)return enterHomePlan(id);
+  setActivePage('today');
+  notify('已继续原行程，保留原有日期、节奏和安排。');
+}
+
+async function createHomeTrip(body){
+  const trip=await api('/trips',{method:'POST',body});
+  await loadTrips(trip.id,body.startDate);
+  enterHomePlan(trip.id);
+}
+
+function chooseHomeTrip(choices,body){
+  const rows=choices.map(trip=>`<button type="button" class="trip-choice" data-resume-trip="${e(trip.id)}">
+    <b>${e(trip.title)}${trip.role==='VIEWER'?' · 只读':''}</b>
+    <span>${tripDateLabel(trip)}</span><span>继续此行程 →</span></button>`).join('');
+  dialog('继续已有行程',`<p>你已有前往${e(body.city)}的行程。选择一份继续使用，原有日期和安排会保留。</p>
+    <div class="trip-list">${rows}</div>
+    <div class="dialog-actions"><button type="button" class="txt-btn" data-new-plan>另建行程 · ${e(body.startDate)} 至 ${e(body.endDate)}</button></div>`,el=>{
+    el.querySelectorAll('[data-resume-trip]').forEach(btn=>btn.addEventListener('click',()=>pending(el,async()=>{
+      const selected=choices.find(t=>t.id===btn.dataset.resumeTrip);
+      const sameDates=selected?.startDate===body.startDate && selected?.endDate===body.endDate;
+      await resumeHomeTrip(btn.dataset.resumeTrip,sameDates);
+      closeDialog();
+    })));
+    el.querySelector('[data-new-plan]').addEventListener('click',()=>pending(el,async()=>{
+      await createHomeTrip(body);
+      closeDialog();
+    }));
+  });
+}
+
+function renderHomePagePanel(){
+  const container=$('#pageHomePanel');
+  if(!container)return;
+  const previousForm=container.querySelector('form');
+  const previousDraft=previousForm?Object.fromEntries(['city','startDate','endDate','pace'].map(name=>[name,previousForm.elements[name].value])):null;
+  let quickMode=container.querySelector('[data-home-mode][aria-pressed="true"]')?.dataset.homeMode || 'VISITOR';
+  container.innerHTML=homeDashboardHTML({city:state.trip?.city,pace:state.trip?.preferences?.pace,
+    trips:state.user?state.trips:[],activeId:state.trip?.id});
+  const form=container.querySelector('#homeQuickPlanForm');
+  if(previousDraft){
+    for(const name of ['startDate','endDate','pace'])form.elements[name].value=previousDraft[name];
+    if(previousDraft.city)form.elements.city.value=previousDraft.city;
+  }
+  const modeButtons=container.querySelectorAll('[data-home-mode]');
+  const entry=bindRouteEntry(container,form,{dialog,closeDialog,pending,notify,previousForm,
+    owner:state.user?.id,active:()=>state.user?.id===form.routeOwner && form.isConnected && document.body.dataset.page==='home',
+    open:async result=>{await loadTrips(result.id,result.date);setActivePage('today');}});
+  const syncMode=()=>{entry.switchMode(quickMode);modeButtons.forEach(tab=>{
+    const selected=tab.dataset.homeMode===quickMode;
+    tab.classList.toggle('is-active',selected);
+    tab.setAttribute('aria-pressed',String(selected));
+  });};
+  modeButtons.forEach(tab=>tab.addEventListener('click',()=>{if(form.dataset.pending)return;quickMode=tab.dataset.homeMode;syncMode();}));
+  syncMode();
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if(!state.user)return authDialog();
+    const draft=Object.fromEntries(new FormData(form));
+    pending(form,async()=>{
+      const body=buildHomeTrip(draft);
+      if(quickMode!=='VISITOR')return entry.preview(quickMode,body);
+      const accountId=state.user.id;
+      const trips=await api('/trips');
+      if(state.user?.id!==accountId || !form.isConnected || document.body.dataset.page!=='home')return;
+      state.trips=trips;
+      const {resume,choices}=matchHomeTrips(trips,body);
+      if(resume)return resumeHomeTrip(resume.id,true);
+      if(choices.length)return chooseHomeTrip(choices,body);
+      return createHomeTrip(body);
+    });
+  });
+  const explore=mountExplore(container,{state,dialog,closeDialog,pending,authDialog,notify,loadTrips,loadPackingStore,savePackingStore,openHomeTool,fillHomeCity,nearbyFoodDialog,
+    send:text=>{if(requireTrip()){setActivePage('assistant');void askAssistant(text);}}});
+  container.explore=explore;
+  container.querySelectorAll('[data-home-go]').forEach(btn=>btn.addEventListener('click',()=>setActivePage(btn.dataset.homeGo)));
+  container.querySelectorAll('[data-home-open-trip]').forEach(btn=>btn.addEventListener('click',()=>pending(btn,async()=>{
+    await loadTrip(btn.dataset.homeOpenTrip);
+    setActivePage('today');
+  })));
+  container.querySelectorAll('[data-home-ask]').forEach(btn=>btn.addEventListener('click',()=>{
+    if(!requireTrip())return;
+    setActivePage('assistant');
+    const input=$('#customInput');
+    if(input){input.value=btn.dataset.homeAsk;input.focus();}
+  }));
+  container.querySelectorAll('[data-home-tool]').forEach(btn=>btn.addEventListener('click',()=>pending(btn,()=>btn.dataset.homeTool==='saved'?explore('saved'):btn.dataset.homeTool==='food'?explore('nearby'):openHomeTool(btn.dataset.homeTool))));
+}
+function loadPackingStore(tripId){
+  try{
+    const raw=localStorage.getItem(`suixing_packing_${tripId}`);
+    if(raw)return JSON.parse(raw);
+  }catch{}
+  return {categories:[{name:'行前准备',items:['确认交通与住宿','准备身份证件','检查天气与衣物','整理充电设备'].map(label=>({label,done:false}))}]};
+}
+function savePackingStore(tripId,data){
+  try{localStorage.setItem(`suixing_packing_${tripId}`,JSON.stringify(data));return true;}catch{notify("清单未保存，请检查浏览器存储空间。");return false;}
+}
+function renderPackingCardHTML(trip){
+  if(!trip)return '';
+  const stored=loadPackingStore(trip.id);
+  const categories=stored?.categories || [];
+  const total=categories.reduce((sum,c)=>sum+(c.items?.length || 0),0);
+  const checked=categories.reduce((sum,c)=>sum+(c.items?.filter(i=>i.done).length || 0),0);
+  const body=categories.length
+    ? `<p class="lead-line">${e(stored.summary || `${trip.city} 行前准备清单`)}</p><div class="packing-groups">${categories.map((cat,ci)=>`<div class="packing-group"><b>${e(cat.name)}</b><ul>${cat.items.map((item,ii)=>`<li><label class="check"><input type="checkbox" data-pack-toggle="${ci}:${ii}" ${item.done?'checked':''}><span class="${item.done?'is-done':''}">${e(item.label)}</span></label><button type="button" class="packing-del" data-pack-del="${ci}:${ii}" aria-label="删除">×</button></li>`).join('')}</ul></div>`).join('')}</div>`
+    : `<p class="lead-line">点击下方按钮，AI 将结合「${e(trip.city)}」天数与实时天气一键生成行前打包清单。</p>`;
+  return `<section class="panel page-packing-card"><div class="panel-head"><div class="t"><b>行前打包清单</b><i>Packing List</i></div><span class="stamp">${total?`已打包 ${checked} / ${total}`:'待生成'}</span></div>${body}<div class="packing-add-row"><input type="text" id="packingCustomInput" placeholder="添加自定义物品（如：泳衣、转换插头）" /><button type="button" id="packingCustomAddBtn">添加</button></div><div class="dialog-actions"><button type="button" class="primary-btn" id="packingGenerateBtn">✦ AI 按天气生成清单</button></div></section>`;
+}
+let tripPanelRevision=0;
+async function renderTripsPagePanel({reload=true}={}){
+  const revision=++tripPanelRevision,account=state.user?.id;
+  const container=$('#pageTripsPanel');
+  if(!container)return;
+  if(!state.user){
+    container.innerHTML=`<section class="panel"><div class="panel-head"><div class="t"><b>我的行程</b><i>Trips</i></div></div><p class="lead-line">登录后可管理你的全部行程与出行偏好。</p><button type="button" class="primary-btn" data-action="auth">登录 / 注册</button></section>`;
+    return;
+  }
+  let trips=state.trips || [];
+  if(reload){
+    try{trips=await api('/trips');}catch{trips=state.trips;}
+    if(revision!==tripPanelRevision || account!==state.user?.id)return;
+    state.trips=trips;
+  }
+  const roleLabel={OWNER:'所有者',EDITOR:'可编辑',VIEWER:'可查看'};
+  const tripsHTML=`<section class="panel page-trips-card"><div class="panel-head"><div class="t"><b>我的行程</b><i>Trips</i></div><span class="stamp">${trips.length} 份行程</span></div><div class="trip-list">${trips.length?trips.map(trip=>`<div class="trip-manage-row"><button type="button" class="trip-choice" data-page-trip="${e(trip.id)}"${trip.id===state.trip?.id?' aria-current="true"':''}><b>${e(trip.title)}</b><span>${tripDateLabel(trip)}</span><span>${trip.dataMode==='DEMO'?'示例行程':'个人行程'} · ${e(roleLabel[trip.role] || '可查看')}${trip.id===state.trip?.id?' · 当前行程':''}</span></button>${trip.role==='OWNER'?`<button type="button" class="trip-remove" data-page-delete-trip="${e(trip.id)}" aria-label="删除 ${e(trip.title)}">删除</button>`:''}</div>`).join(''):'<p>暂无行程，点击下方新建一份开始规划。</p>'}</div><div class="dialog-actions"><button type="button" class="primary-btn" data-action="create-trip">新建行程</button><button type="button" data-action="trip-trash">回收站</button></div></section>`;
+  const p=state.trip?.preferences;
+  const prefsHTML=p
+    ? `<section class="panel page-prefs-card"><div class="panel-head"><div class="t"><b>出行偏好与时间设置</b><i>Preferences</i></div><span class="stamp">${e(state.trip.city || '')}</span></div><p class="lead-line">偏好设置用于后续 AI 规划与突发推演；保存不会自动改排当前时间轴。</p><form id="inlinePrefsForm" class="page-prefs-form">${field('每日步行上限（米）','maxWalkMeters',p.maxWalkMeters,'number','required min="0" max="100000" step="1"')}${select('节奏','pace',[['RELAXED','舒缓'],['NORMAL','正常'],['COMPACT','紧凑']],p.pace)}<fieldset><legend>可用交通</legend>${[['WALK','步行'],['TRANSIT','公共交通'],['DRIVE','驾车']].map(([v,l])=>`<label class="check"><input type="checkbox" name="modes" value="${v}" ${p.travelModes.includes(v)?'checked':''}>${l}</label>`).join('')}</fieldset>${field('休息时长（分钟）','restMinutes',p.restMinutes,'number','required min="0" max="240" step="1"')}${field('到达缓冲（分钟）','arrivalBufferMinutes',p.arrivalBufferMinutes,'number','required min="0" max="240" step="1"')}<label class="check"><input type="checkbox" name="saveDefaults">同时保存为我的个人默认偏好</label><div class="dialog-actions"><button type="submit" class="primary-btn" ${!editable()?'disabled':''}>保存偏好</button><button type="button" data-action="edit-date-range">修改行程日期</button><button type="button" data-action="time-settings">设置出行 / 模拟时间</button></div></form></section>`
+    : `<section class="panel page-prefs-card"><div class="panel-head"><div class="t"><b>出行偏好</b><i>Preferences</i></div></div><p class="lead-line">请先在左侧选择或新建一份行程，即可配置该行程的步行上限、节奏与交通偏好。</p></section>`;
+  const packingHTML=renderPackingCardHTML(state.trip);
+  container.innerHTML=tripsHTML+prefsHTML+packingHTML;
+  container.querySelectorAll('[data-page-trip]').forEach(btn=>btn.addEventListener('click',()=>pending(container,async()=>{
+    await loadTrip(btn.dataset.pageTrip);
+    setActivePage('today');
+  })));
+  container.querySelectorAll('[data-page-delete-trip]').forEach(btn=>btn.addEventListener('click',()=>{
+    const target=trips.find(t=>t.id===btn.dataset.pageDeleteTrip);
+    if(target)confirmTripDelete(target);
+  }));
+  const form=container.querySelector('#inlinePrefsForm');
+  if(form){
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      pending(form,async()=>{
+        const data=new FormData(form);
+        const body={...expected(),...planningPreferenceChanges(data)};
+        await api(`${path()}/preferences`,{method:'PATCH',body});
+        const saveDefaults=data.get('saveDefaults');
+        await refresh();
+        if(saveDefaults){const {expectedVersion,...defaults}=body;await api('/preferences',{method:'PATCH',body:defaults});}
+        notify('偏好已保存。');
+        renderTripsPagePanel();
+      });
+    });
+  }
+  const packGenBtn=container.querySelector('#packingGenerateBtn');
+  if(packGenBtn && state.trip){
+    packGenBtn.addEventListener('click',()=>pending(packGenBtn,async()=>{
+      const res=await generatePackingList(state.trip.id,state.date);
+      const formatted={summary:res.summary,categories:(res.categories || []).map(c=>({name:c.name,items:(c.items || []).map(label=>({label,done:false}))}))};
+      savePackingStore(state.trip.id,formatted);
+      notify('行前打包清单已生成！');
+      renderTripsPagePanel();
+    }));
+  }
+  container.querySelectorAll('[data-pack-toggle]').forEach(cb=>cb.addEventListener('change',()=>{
+    if(!state.trip)return;
+    const [ci,ii]=cb.dataset.packToggle.split(':').map(Number);
+    const data=loadPackingStore(state.trip.id);
+    if(data?.categories?.[ci]?.items?.[ii]){
+      data.categories[ci].items[ii].done=cb.checked;
+      savePackingStore(state.trip.id,data);
+      renderTripsPagePanel();
+    }
+  }));
+  container.querySelectorAll('[data-pack-del]').forEach(btn=>btn.addEventListener('click',()=>{
+    if(!state.trip)return;
+    const [ci,ii]=btn.dataset.packDel.split(':').map(Number);
+    const data=loadPackingStore(state.trip.id);
+    if(data?.categories?.[ci]?.items){
+      data.categories[ci].items.splice(ii,1);
+      data.categories=data.categories.filter(c=>c.items.length);
+      savePackingStore(state.trip.id,data);
+      renderTripsPagePanel();
+    }
+  }));
+  const customAddBtn=container.querySelector('#packingCustomAddBtn');
+  const customInput=container.querySelector('#packingCustomInput');
+  if(customAddBtn && customInput && state.trip){
+    const addCustom=()=>{
+      const data=loadPackingStore(state.trip.id);
+      const {error}=addPackingItem(data,customInput.value);
+      if(error)return notify(error);
+      if(!savePackingStore(state.trip.id,data))return;
+      renderTripsPagePanel();
+    };
+    customAddBtn.addEventListener('click',addCustom);
+    customInput.addEventListener('keydown',ev=>{if(ev.key==='Enter' && !ev.isComposing){ev.preventDefault();addCustom();}});
+  }
+}
+function setActivePage(page,{updateHash=true,scrollTop=true}={}){
+  const target=normalizePageTab(page);
+  document.body.dataset.page=target;
+  document.querySelectorAll('a[data-page-tab]').forEach(a=>{
+    const isCurrent=a.dataset.pageTab===target;
+    a.classList.toggle('active',isCurrent);
+    if(isCurrent)a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
+  });
+  if(updateHash && location.hash!==`#${target}`){
+    history.pushState({page:target},'',`#${target}`);
+  }
+  if(scrollTop)window.scrollTo({top:0,behavior:'instant'});
+  if(target==='home'){
+    renderHomePagePanel();
+  }else if(target==='map'){
+    void loadRain(displayedDashboard());
+    requestAnimationFrame(()=>{
+      if(state.trip && displayedDashboard())loadInlineMap();
+    });
+  }else if(target==='trips'){
+    return renderTripsPagePanel();
+  }
+}
+document.querySelectorAll('[data-dashboard-icon]').forEach(node=>{node.innerHTML=dashboardIcon(node.dataset.dashboardIcon);});
+document.querySelectorAll('a[data-page-tab]').forEach(link=>link.addEventListener('click',event=>{
+  event.preventDefault();
+  setActivePage(link.dataset.pageTab);
 }));
+$('.sx-side').addEventListener('click',event=>{
+  const action=event.target.closest('button')?.dataset.sx;
+  if(!action)return;
+  if(document.body.dataset.page!=='home')setActivePage('home');
+  $('#pageHomePanel').explore(action);
+});
+$('#destinationSearch').addEventListener('submit',event=>{
+  event.preventDefault();
+  const city=String(new FormData(event.currentTarget).get('city') || '').trim();
+  if(city){setActivePage('home');fillHomeCity(city);}
+});
+document.querySelector('.wordmark')?.addEventListener('click',event=>{
+  event.preventDefault();
+  setActivePage('home');
+});
+const syncPageFromHash=()=>setActivePage(location.hash,{updateHash:false,scrollTop:true});
+window.addEventListener('hashchange',syncPageFromHash);
+window.addEventListener('popstate',syncPageFromHash);
+setActivePage(location.hash,{updateHash:false,scrollTop:false});
 window.addEventListener('unhandledrejection',event=>{event.preventDefault();showError(event.reason instanceof Error?event.reason:new Error('操作失败，请刷新后重试。'));});
 async function init() {
   renderShell(null,{});renderEmpty('正在连接本地服务…');
   try {state.capabilities=await api('/capabilities');}catch(error){notify(errorMessage(error));}
-  try {const user=await api('/auth/me');if(user){state.user=user;setCsrfToken(user.csrfToken);renderShell(user,state.capabilities);await loadTrips();return;}}
+  const fetchMe=async()=>{
+    try{return await api('/auth/me');}
+    catch(error){
+      if(!error.status){
+        await new Promise(r=>setTimeout(r,600));
+        return await api('/auth/me');
+      }
+      throw error;
+    }
+  };
+  try {
+    const user=await fetchMe();
+    if(user){
+      state.user=user;setCsrfToken(user.csrfToken);renderShell(user,state.capabilities);
+      await loadTrips();
+      if(document.body.dataset.page==='trips')renderTripsPagePanel();
+      else if(document.body.dataset.page==='map' && state.trip && displayedDashboard())loadInlineMap();
+      return;
+    }
+  }
   catch(error){if(error.status!==401){renderEmpty(errorMessage(error));return;}}
-  renderShell(null,state.capabilities);renderEmpty('请登录、注册或明确选择进入演示。');authDialog();
+  renderShell(null,state.capabilities);renderEmpty('请登录、注册或明确选择进入演示。');
+  if(document.body.dataset.page!=='home')authDialog();
 }
 startLiveClock({onTick:now=>{
   if(state.dashboard && !state.tripLoading && !state.timePreview){const view=scheduleAt(state.dashboard,now);renderScheduleProgress(view);inlineMap.updateProgress(view.stops);}

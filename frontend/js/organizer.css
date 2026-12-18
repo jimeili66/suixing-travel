@@ -1,0 +1,21 @@
+#tripOrganizer{display:none}
+body:is([data-page="today"],[data-page="trips"]) #tripOrganizer:not([hidden]),body[data-page="home"] #tripOrganizer.has-due:not([hidden]){
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 18px;grid-column:1/-1
+}
+#tripOrganizer button{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;padding:14px 16px;border:1px solid #cde2ff;border-radius:14px;background:white;color:#102f54;box-shadow:0 4px 12px #084fac09;font:600 14px system-ui;cursor:pointer;text-align:left}
+#tripOrganizer button:hover{border-color:#1474ed;background:#f6fbff}
+#tripOrganizer span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:#175cbe}
+#tripOrganizer i{font:20px/1 system-ui;color:#1474ed}
+#tripOrganizer .urgent,.org-box .urgent{border-color:#ffc38d;background:#fff7ed}
+#tripOrganizer .urgent span,.org-box .urgent small{color:#a54000}
+#appDialog .org-box{font:14px/1.6 system-ui;color:#183657;overflow-wrap:anywhere}
+#appDialog .org-box article,.org-stats{padding:14px;margin:12px 0;border:1px solid #dce9ff;border-radius:14px}
+.org-stats{background:#eef6ff;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+#appDialog .org-box small{display:block;font-size:13px;color:#476284}
+#appDialog .org-box [data-cmd],#appDialog .org-box a{display:inline-block;background:#edf5ff;color:#0957bd;padding:8px 12px;border:1px solid #c5ddff;border-radius:10px;margin:6px 6px 0 0;font:600 13px system-ui;cursor:pointer;text-decoration:none}
+#appDialog .org-box [data-cmd="new"]{color:white;background:#0969e6}
+#appDialog .org-box [data-cmd="delete"]{color:#b83429;background:white;border-color:#ffcec7}
+#appDialog .org-box form label{display:block;margin:10px 0}
+#appDialog .org-box input:not([type="checkbox"]),#appDialog .org-box select{display:block;width:100%;min-width:0;box-sizing:border-box;padding:10px;border:1px solid #c5ddff;border-radius:10px;background:white;color:#102f54}
+@media(max-width:850px){body[data-page] #tripOrganizer:not([hidden]){grid-template-columns:1fr!important;gap:6px}#tripOrganizer button{padding:10px 12px}}
+

@@ -71,7 +71,7 @@ export function renderGuideAnnotations(root,guide) {
     slot.innerHTML=text?`<div class="ai-inline-advice"><span class="ai-advice-label">AI参观建议 · 非官方事实</span><p class="ai-plain-text">${e(text)}</p></div>`:'';
   }
 }
-const configurationHTML=capability=>`<div class="ai-guide-notice"><b>DeepSeek 暂未配置</b><p>${e(capability?.reason || '当前没有可用的 DeepSeek 生成服务。')}</p><p>请在本地项目文件 <code>.env</code> 中填写 <code>DEEPSEEK_API_KEY</code>，保存后点击“重新检查配置”。密钥只留在本地后端，无需粘贴到聊天或网页。</p><p>DeepSeek 联网查询天气，无需另申请高德天气 Key；未知天气不会补成实况数据。</p></div>`;
+const configurationHTML=capability=>`<div class="ai-guide-notice"><b>DeepSeek 暂未配置</b><p>${e(capability?.reason || '当前没有可用的 DeepSeek 生成服务。')}</p><p>请在本地项目文件 <code>.env</code> 中填写 <code>DEEPSEEK_API_KEY</code>，保存后点击“重新检查配置”。密钥只留在本地后端，无需粘贴到聊天或网页。</p><p>已支持实时天气查询，未知天气不会补成实况数据。</p></div>`;
 function failureText(error){
   if(error.code==='DEEPSEEK_AUTH_FAILED')return 'DeepSeek 认证失败：请在本地 .env 更换有效的 DEEPSEEK_API_KEY，保存后重新检查配置并重试。';
   if(error.status===409)return '行程版本已变化，请关闭窗口并刷新行程后重新生成。';
@@ -117,7 +117,7 @@ export function mountAIGuide(element,{context,store,capability,request,onResult,
   async function generate(){
     if(disposed || busy || !capability?.available)return;
     const token=store.capture();if(token.key!==guideKey(context))return error('行程已切换，请关闭此窗口后重新打开攻略。');
-    requestController=new AbortController();q('[data-guide-error]').hidden=true;setBusy(true);status('DeepSeek 正在查询天气并生成攻略，联网搜索可能需要较长时间，请稍候…');
+    requestController=new AbortController();q('[data-guide-error]').hidden=true;setBusy(true);status('正在查询天气并生成攻略，可能需要稍等片刻…');
     try{
       const result=await request(`/trips/${encodeURIComponent(context.tripId)}/days/${encodeURIComponent(context.date)}/ai-guide`,{method:'POST',body:{expectedVersion:context.version,...(guide?{refresh:true}:{})},signal:requestController.signal});
       if(disposed || requestController.signal.aborted)return;

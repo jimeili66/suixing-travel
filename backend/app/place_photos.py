@@ -6,10 +6,12 @@ import re
 import time
 import unicodedata
 from contextlib import contextmanager
+from functools import partial
 from hashlib import sha256
 from html import unescape
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
@@ -27,6 +29,12 @@ COMMONS = 'https://commons.wikimedia.org/w/api.php'
 APP_ID = 'SuixingTravel/1.0 (local trip planner; Wikimedia Commons photo lookup)'
 HEADERS = {'User-Agent': APP_ID, 'Api-User-Agent': APP_ID}
 MAX_BYTES = 3 * 1024 * 1024
+# Shared across users. Slow upstreams must not create a pool per stop.
+_PHOTO_WORKERS = ThreadPoolExecutor(max_workers=10, thread_name_prefix='place-photo')
+_SOURCE_DELAY = 0.35
+_SEARCH_BUDGET = 8.0
+_SOURCE_ERRORS = (httpx.HTTPError, OSError, ValueError, AttributeError, IndexError,
+                  KeyError, TypeError, Image.DecompressionBombError)
 GENERIC = re.compile(r'就近|一带|周边|尚未|待定|老字号茶楼|特色茶餐|午茶午餐|\bMOCK\b', re.I)
 MEAL_AREA_RE = re.compile(
     r'([\u3400-\u9fff·]{1,24}?(?:地铁站|步行街|街区|片区|景区|商圈|公园|古镇|村|路|巴扎|桥|广场|大道|大街|巷|胡同|坊|寺|庙|塔|山|湖|江|河|海|湾|岛|滩|门|楼|馆|院|宫|园|城|镇|市场|夜市|码头|口))'
@@ -72,6 +80,19 @@ def approved_credit(data):
 
 def _name(value):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', value or '')).strip()
+
+
+def _photo_region(city, stop):
+    # A province-wide itinerary can contain branches in several cities.
+    region = _name(city).removesuffix('市')
+    province = region.removesuffix('省')
+    if province not in '河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南 广东 海南 四川 贵州 云南 陕西 甘肃 青海 台湾'.split():
+        return region
+    address = _name((stop.get('place') or {}).get('address'))
+    match = re.match(rf'^(?:{province}省?)?([一-鿿]{{2,8}}?)市', address)
+    if match and not re.search(r'省|自治区|特别行政区', match[1]):
+        return match[1]
+    return region
 
 
 def _strip_parens(value):
@@ -268,10 +289,29 @@ class PlacePhotos:
         self._wiki_blocked_until = 0.0
 
     def _key(self, city, stop):
-        return sha256(json.dumps([_name(city).removesuffix('市'), _query_names(stop)], ensure_ascii=False).encode()).hexdigest()
+        return self._region_key(_photo_region(city, stop), stop)
+
+    @staticmethod
+    def _region_key(region, stop):
+        return sha256(json.dumps([region, _query_names(stop)], ensure_ascii=False).encode()).hexdigest()
+
+    def _record_key(self, city, stop):
+        key = self._key(city, stop)
+        old_region = _name(city).removesuffix('市')
+        region = _photo_region(city, stop)
+        if region != old_region and not (self.root / f'{key}.json').exists():
+            # Only reuse a legacy province-wide photo if its label identifies the city.
+            legacy = self._region_key(old_region, stop)
+            try:
+                data = json.loads((self.root / f'{legacy}.json').read_text(encoding='utf8'))
+                if data.get('status') == 'AVAILABLE' and region in _name(data.get('label')):
+                    return legacy
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+        return key
 
     def cached(self, city, stop, *, recheck=False, failed_image_id=None):
-        key = self._key(city, stop)
+        key = self._record_key(city, stop)
         try:
             record = self.root / f'{key}.json'
             value = json.loads(record.read_text(encoding='utf-8'))
@@ -288,7 +328,7 @@ class PlacePhotos:
                 return value
             if recheck and not value.get('rechecked'):
                 return None
-            if value.get('status') == 'NOT_FOUND' and age < 12 * 3600:
+            if value.get('status') == 'NOT_FOUND' and age < 15 * 60:
                 return value
             if value.get('status') == 'UNAVAILABLE' and age < 120:
                 return value
@@ -307,7 +347,7 @@ class PlacePhotos:
     def image(self, city, stop, image_id):
         if not re.fullmatch(r'[0-9a-f]{64}', image_id):
             return None
-        path = self.root / f'{self._key(city, stop)}-{image_id}.jpg'
+        path = self.root / f'{self._record_key(city, stop)}-{image_id}.jpg'
         return path if path.is_file() else None
 
     def _save(self, city, stop, value, jpg=None):
@@ -331,7 +371,7 @@ class PlacePhotos:
 
     def lookup(self, city, stop, *, recheck=False, failed_image_id=None):
         names = _query_names(stop)
-        region = _name(city).removesuffix('市')
+        region = _photo_region(city, stop)
         if not names or len(region) < 2:
             return {'status': 'NOT_FOUND'}
         bucket = int(self._key(city, stop)[:2], 16) % len(self._lookup_locks)
@@ -346,15 +386,54 @@ class PlacePhotos:
     def _search(self, city, stop, region, names, *, recheck, try_fallback):
         search_names = _expanded_search_names(names) or names
         recheck_marker = {'rechecked': True} if recheck else {}
-        # In live production (no injected test transport), try fast domestic sources
-        # (Baidu Baike / AMap POI, ~0.3-0.6s) BEFORE Wikipedia so each stop doesn't stall 4s.
+        # Give the primary source a head start. Only this caller can publish a
+        # result, even when a losing request is already downloading an image.
+        stop_search = Event()
+        deadline = time.monotonic() + _SEARCH_BUDGET
+        pending = set()
+        unavailable = False
+        sources = []
         if try_fallback:
-            fallback_hit = self._lookup_fallback(region, search_names)
-            if fallback_hit:
-                meta, photo = fallback_hit
-                return self._save(city, stop, meta, photo)
-            if time.monotonic() < self._wiki_blocked_until:
-                return self._save(city, stop, {'status': 'NOT_FOUND', **recheck_marker})
+            sources.extend([self._lookup_amap, self._lookup_baike])
+        if self.transport is not None or time.monotonic() >= self._wiki_blocked_until:
+            sources.append(partial(self._lookup_wiki, recheck=recheck))
+        else:
+            unavailable = True
+
+        def fetch(source):
+            if not stop_search.is_set():
+                return source(region, search_names, stop_search)
+
+        try:
+            while pending or sources:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    unavailable = True
+                    break
+                if sources:
+                    pending.add(_PHOTO_WORKERS.submit(fetch, sources.pop(0)))
+                delay = min(_SOURCE_DELAY, remaining) if sources else remaining
+                ready, pending = wait(pending, timeout=delay, return_when=FIRST_COMPLETED)
+                for task in ready:
+                    try:
+                        hit = task.result()
+                    except _SOURCE_ERRORS:
+                        unavailable = True
+                        continue
+                    if hit:
+                        stop_search.set()
+                        return self._save(city, stop, *hit)
+        finally:
+            stop_search.set()
+            for task in pending:
+                task.cancel()
+        result = {'status': 'UNAVAILABLE' if unavailable else 'NOT_FOUND', **recheck_marker}
+        try:
+            return self._save(city, stop, result)
+        except OSError:
+            return {'status': 'UNAVAILABLE', **recheck_marker}
+
+    def _lookup_wiki(self, region, search_names, cancelled, *, recheck):
         query = {'titles': '|'.join(search_names[:5])}
         if recheck:
             subject = search_names[0].replace('"', ' ')
@@ -372,6 +451,7 @@ class PlacePhotos:
                             and (not recheck or _matches_search_title(p.get('title',''), region, search_names))]
                 download_unavailable = False
                 for page in candidates[:2]:
+                    if cancelled.is_set(): return None
                     file_title='File:' + page['pageimage']
                     result=self._get_json(client,COMMONS,{'action':'query','format':'json','formatversion':2,'titles':file_title,'redirects':1,
                         'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiurlwidth':960,'iiextmetadatafilter':'Artist|LicenseUrl'})
@@ -386,6 +466,7 @@ class PlacePhotos:
                         if not credit or not entry.get('title','').startswith('File:') or image.get('mime')!='image/jpeg':
                             continue
                         for url in dict.fromkeys((image.get('thumburl'), image.get('url'))):
+                            if cancelled.is_set(): return None
                             if not _trusted_image_url(url):
                                 continue
                             try:
@@ -395,109 +476,134 @@ class PlacePhotos:
                                 continue
                             if photo:
                                 source='https://commons.wikimedia.org/wiki/' + quote(entry['title'].replace(' ','_'),safe=':')
-                                return self._save(city,stop,{'status':'AVAILABLE','sourceUrl':source,'label':page['title'],**credit},photo)
-                return self._save(city,stop,{'status':'UNAVAILABLE' if download_unavailable else 'NOT_FOUND',**recheck_marker})
-        except (httpx.HTTPError, OSError, ValueError, AttributeError, IndexError, KeyError, TypeError, Image.DecompressionBombError):
-            if self.transport is None:
-                self._wiki_blocked_until = time.monotonic() + 600.0
-            try:
-                return self._save(city,stop,{'status':'NOT_FOUND' if try_fallback else 'UNAVAILABLE',**recheck_marker})
-            except OSError:
-                return {'status':'UNAVAILABLE',**recheck_marker}
-
-    def _lookup_fallback(self, region, names):
-        return self._lookup_baike(region, names) or self._lookup_amap(region, names)
-
-    def _lookup_baike(self, region, names):
-        attempts = 0
-        try:
-            with httpx.Client(timeout=httpx.Timeout(10.0, connect=6.0), trust_env=False, follow_redirects=True) as direct:
-                for query in names[:4]:
-                    probes = [f'{region}{query}', query] if region not in _name(query) else [query]
-                    for probe in probes:
-                        if attempts >= 5:
-                            return None
-                        attempts += 1
-                        try:
-                            res = direct.get('https://baike.baidu.com/api/openapi/BaikeLemmaCardApi', params={
-                                'scope': 103, 'format': 'json', 'appid': 379020, 'bk_key': probe, 'bk_length': 250,
-                            })
-                            if res.status_code != 200:
-                                continue
-                            data = res.json()
-                            if not _baike_matches_region(data, region):
-                                continue
-                            img_url = (data.get('image') or '').strip()
-                            if img_url.startswith('http://'):
-                                img_url = 'https://' + img_url[len('http://'):]
-                            if not img_url.startswith('https://'):
-                                continue
-                            if 'bkimg.cdn.bcebos.com/' in img_url:
-                                img_url = img_url.split('?', 1)[0] + '?x-bce-process=image/resize,w_960,limit_1/format,f_jpg/quality,q_82'
-                            img_res = direct.get(img_url)
-                            if img_res.status_code != 200:
-                                continue
-                            jpg = _validated_jpeg_bytes(img_res.content)
-                            if not jpg:
-                                continue
-                        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
-                            continue
-                        raw_url = (data.get('url') or '').strip()
-                        if raw_url.startswith('http://'):
-                            raw_url = 'https://' + raw_url[len('http://'):]
-                        source_url = raw_url if re.match(r'^https://baike\.baidu\.com/(?:item|subview|view)/', raw_url, re.I) else f'https://baike.baidu.com/item/{quote(query)}'
-                        return ({
-                            'status': 'AVAILABLE', 'sourceUrl': source_url, 'label': data.get('title') or query,
-                            'author': '百度百科', 'license': '公开词条图', 'licenseUrl': 'https://baike.baidu.com/',
-                        }, jpg)
-        except (httpx.HTTPError, OSError):
-            return None
+                                return {'status':'AVAILABLE','sourceUrl':source,'label':page['title'],**credit}, photo
+        except _SOURCE_ERRORS:
+            if self.transport is None and not cancelled.is_set():
+                self._wiki_blocked_until = time.monotonic() + 60.0
+            raise
+        if download_unavailable:
+            raise ValueError('Image download failed')
         return None
 
-    def _lookup_amap(self, region, names):
+    def _lookup_baike(self, region, names, cancelled):
+        attempts = 0
+        with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), trust_env=False, follow_redirects=True) as direct:
+            for query in names[:4]:
+                probes = [f'{region}{query}', query] if region not in _name(query) else [query]
+                for probe in probes:
+                    if cancelled.is_set() or attempts >= 5:
+                        return None
+                    attempts += 1
+                    try:
+                        res = direct.get('https://baike.baidu.com/api/openapi/BaikeLemmaCardApi', params={
+                            'scope': 103, 'format': 'json', 'appid': 379020, 'bk_key': probe, 'bk_length': 250,
+                        })
+                        if res.status_code == 429 or res.status_code >= 500:
+                            raise httpx.RequestError('Photo source unavailable')
+                        if res.status_code != 200:
+                            continue
+                        data = res.json()
+                        if not _baike_matches_region(data, region) or not _matches_search_title(data.get('title'), region, [query]):
+                            continue
+                        img_url = (data.get('image') or '').strip()
+                        if img_url.startswith('http://'):
+                            img_url = 'https://' + img_url[len('http://'):]
+                        if not img_url.startswith('https://'):
+                            continue
+                        if 'bkimg.cdn.bcebos.com/' in img_url:
+                            img_url = img_url.split('?', 1)[0] + '?x-bce-process=image/resize,w_960,limit_1/format,f_jpg/quality,q_82'
+                        if cancelled.is_set(): return None
+                        img_res = direct.get(img_url)
+                        if img_res.status_code != 200:
+                            continue
+                        jpg = _validated_jpeg_bytes(img_res.content)
+                        if not jpg:
+                            continue
+                    except (ValueError, KeyError, TypeError, Image.DecompressionBombError):
+                        continue
+                    raw_url = (data.get('url') or '').strip()
+                    if raw_url.startswith('http://'):
+                        raw_url = 'https://' + raw_url[len('http://'):]
+                    source_url = raw_url if re.match(r'^https://baike\.baidu\.com/(?:item|subview|view)/', raw_url, re.I) else f'https://baike.baidu.com/item/{quote(query)}'
+                    return ({
+                        'status': 'AVAILABLE', 'sourceUrl': source_url, 'label': data.get('title') or query,
+                        'author': '百度百科', 'license': '公开词条图', 'licenseUrl': 'https://baike.baidu.com/',
+                    }, jpg)
+        return None
+
+    def _lookup_amap(self, region, names, cancelled):
         amap_key = _amap_webservice_key()
         if not amap_key:
             return None
-        try:
-            with httpx.Client(timeout=10.0, trust_env=False, follow_redirects=True) as direct:
-                for query in names[:5]:
-                    try:
-                        res = direct.get('https://restapi.amap.com/v5/place/text', params={
-                            'key': amap_key, 'keywords': query, 'region': region,
-                            'city_limit': 'true', 'page_size': 5, 'show_fields': 'photos',
-                        })
-                        if res.status_code != 200:
-                            continue
-                        pois = res.json().get('pois') or []
-                    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
+        with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), trust_env=False, follow_redirects=True) as direct:
+            branch = re.fullmatch(r'(.{2,})[（(](.{2,}?)店[）)]', names[0])
+            queries = names[:5]
+            if branch:
+                queries = [names[0], branch[1]]
+            for query in queries:
+                if cancelled.is_set(): return None
+                try:
+                    res = direct.get('https://restapi.amap.com/v5/place/text', params={
+                        'key': amap_key, 'keywords': query, 'region': region,
+                        'city_limit': 'true', 'page_size': 5, 'show_fields': 'photos',
+                    })
+                    if res.status_code == 429 or res.status_code >= 500:
+                        raise httpx.RequestError('Photo source unavailable')
+                    if res.status_code != 200:
                         continue
-                    for poi in pois:
-                        if not _amap_poi_matches(poi, query, region):
+                    data = res.json()
+                    if str(data.get('status', '1')) != '1':
+                        raise httpx.RequestError('Amap lookup unavailable')
+                    pois = data.get('pois') or []
+                except (ValueError, KeyError, TypeError):
+                    continue
+                for poi in pois:
+                    if branch:
+                        # The broad keyword is only for discovery. Verify branch and city.
+                        if not isinstance(poi, dict) or region not in _name(poi.get('cityname')):
                             continue
-                        for photo in poi.get('photos') or []:
-                            raw_url = (photo.get('url') or '').strip()
-                            if not _trusted_amap_image_url(raw_url):
-                                continue
-                            urls = ['https://' + raw_url[len('http://'):], raw_url] if raw_url.startswith('http://') else [raw_url]
-                            for img_url in urls:
-                                try:
-                                    img_res = direct.get(img_url)
-                                    if img_res.status_code != 200 or not _trusted_amap_image_url(str(img_res.url)):
-                                        continue
-                                    jpg = _validated_jpeg_bytes(img_res.content)
-                                    if not jpg:
-                                        continue
-                                except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError):
+                        if _name(branch[1]) not in _name(poi.get('name')):
+                            continue
+                        if _name(branch[2]) not in _name(poi.get('name')) + _name(poi.get('address')):
+                            continue
+                    if not _amap_poi_matches(poi, query, region):
+                        continue
+                    best_choice = None
+                    for photo in (poi.get('photos') or [])[:4]:
+                        # Stop once a sufficiently large landscape is available.
+                        if best_choice and best_choice[2]:
+                            break
+                        raw_url = (photo.get('url') or '').strip()
+                        if not _trusted_amap_image_url(raw_url):
+                            continue
+                        urls = ['https://' + raw_url[len('http://'):], raw_url] if raw_url.startswith('http://') else [raw_url]
+                        for img_url in urls:
+                            if cancelled.is_set(): return None
+                            try:
+                                img_res = direct.get(img_url)
+                                if img_res.status_code != 200 or not _trusted_amap_image_url(str(img_res.url)):
                                     continue
-                                poi_name = (poi.get('name') or query).strip()
-                                poi_id = (poi.get('id') or '').strip()
-                                source_url = f'https://ditu.amap.com/detail/{quote(poi_id)}' if re.fullmatch(r'[A-Za-z0-9_-]{4,40}', poi_id) else f'https://ditu.amap.com/search?query={quote(poi_name)}'
-                                return ({
-                                    'status': 'AVAILABLE', 'sourceUrl': source_url, 'label': poi_name,
-                                    'author': '高德地图', 'license': '地点实景图', 'licenseUrl': 'https://www.amap.com/',
-                                }, jpg)
-        except (httpx.HTTPError, OSError):
-            return None
+                                jpg = _validated_jpeg_bytes(img_res.content)
+                                if not jpg:
+                                    continue
+                                with Image.open(io.BytesIO(jpg)) as im:
+                                    w, h = im.size
+                                ratio = w / max(1, h)
+                                landscape_bonus = 2.0 if 1.25 <= ratio <= 2.2 else 1.0 if ratio >= 1.0 else 0.5
+                                score = (min(w * h, 1600 * 1200) / 100000.0) * landscape_bonus
+                                if best_choice is None or score > best_choice[0]:
+                                    best_choice = (score, jpg, w >= 900 and 1.25 <= ratio <= 2.2)
+                                break
+                            except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError):
+                                continue
+                    if best_choice is not None:
+                        poi_name = (poi.get('name') or query).strip()
+                        poi_id = (poi.get('id') or '').strip()
+                        source_url = f'https://ditu.amap.com/detail/{quote(poi_id)}' if re.fullmatch(r'[A-Za-z0-9_-]{4,40}', poi_id) else f'https://ditu.amap.com/search?query={quote(poi_name)}'
+                        return ({
+                            'status': 'AVAILABLE', 'sourceUrl': source_url, 'label': poi_name,
+                            'author': '高德地图', 'license': '热门实景图', 'licenseUrl': 'https://www.amap.com/',
+                        }, best_choice[1])
         return None
 
     @contextmanager

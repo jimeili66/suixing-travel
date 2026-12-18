@@ -33,3 +33,17 @@ test('multipart keeps native content type and includes CSRF', async () => {
   assert.equal(request.headers['Content-Type'], undefined);
   assert.equal(request.headers['X-CSRF-Token'], 'private-token');
 });
+
+test('interrupted save response never becomes a successful write',async()=>{
+  globalThis.fetch=async()=>({ok:true,status:200,json:async()=>null});
+  await assert.rejects(api('/trips/t',{method:'POST'}),err=>err.code==='INVALID_RESPONSE');
+});
+test('caller cancellation interrupts pending reads',async()=>{
+  const request=new AbortController();
+  globalThis.fetch=async(_,options)=>new Promise((_,reject)=>{
+    options.signal.addEventListener('abort',()=>reject(new DOMException('cancelled','AbortError')));
+  });
+  const pending=api('/trips/t',{signal:request.signal});
+  request.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+});

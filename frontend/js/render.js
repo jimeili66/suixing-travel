@@ -13,7 +13,7 @@ export const time = value => value ? new Intl.DateTimeFormat('zh-CN', {timeZone:
 export const money = value => value == null ? '待核实' : `¥${(value / 100).toFixed(2).replace(/\.00$/, '')}`;
 export const distance = value => value == null ? '待核实' : `${(value / 1000).toFixed(1)} km`;
 export const statusName = status => ({PLANNED:'计划中',IN_PROGRESS:'进行中',COMPLETED:'已完成',SKIPPED:'已跳过'}[status] || status);
-export const sourceName = source => ({MOCK:'演示数据',USER:'用户记录',AI:'AI建议',PROVIDER:'供应商数据',WEB_SEARCH:'DeepSeek 联网查询',ESTIMATE:'估算',UNKNOWN:'来源未知'}[source] || '来源未知');
+export const sourceName = source => ({LOCAL:'备用路线',MOCK:'演示数据',USER:'用户记录',AI:'AI建议',PROVIDER:'供应商数据',WEB_SEARCH:'实时天气查询',ESTIMATE:'估算',UNKNOWN:'来源未知'}[source] || '来源未知');
 export function hasWeatherData(weather){
   if(!weather || weather.status==='UNAVAILABLE' || weather.queryState==='NOT_QUERIED')return false;
   return weather.conditionType==='FORECAST'?Number.isFinite(weather.lowC)&&Number.isFinite(weather.highC):Number.isFinite(weather.temperatureC);
@@ -37,8 +37,15 @@ export function weatherView(conditions={},context={}) {
   const mismatch=weather.appliesToItineraryDate===false || !!(weather.date && context.date && weather.date!==context.date);
   const reportedLabel=weather.reportedAtKind==='SEARCH_SOURCE_TIME'?'来源标注时间':'资料发布时间';
   const links=(weather.sources || []).map(source=>({title:source.title,url:safeWeatherSourceURL(source.url)})).filter(source=>source.url);
-  const weatherHTML=`<div class="wk"><div class="l">${label}</div><div class="v${forecast?' weather-range':''}">${escapeHTML(temperature)}<small>°C</small></div><div class="s">${forecast?'当日高低温范围，非此刻观测':temperature==='—'?'未接入 / 待核实':sourceName(weather.sourceType)}</div></div><div class="wk"><div class="l">降水概率</div><div class="v">${weather.rainProbability==null?'—':escapeHTML(weather.rainProbability)}<small>%</small></div><div class="s">${escapeHTML(weather.description || '天气数据不可用')}</div></div><div class="wk"><div class="l">客流</div><div class="v">${escapeHTML(crowd.value ?? '—')}</div><div class="s">${crowd.value==null?'未接入 / 待核实':sourceName(crowd.sourceType)}</div></div>`;
-  const detailsHTML=`<p class="weather-identity"><b>${escapeHTML(weather.city || context.city || '城市待核实')}</b> · 天气日期 ${escapeHTML(weather.date || '未提供')} · ${forecast?'预报':observation?'观测':'类型未提供'}</p>${weather.sourceType==='WEB_SEARCH'?`<p>真实联网天气 · ${context.dataMode==='DEMO'?'当前行程为 DEMO 演示行程，天气不是 MOCK 数据。':'DeepSeek 联网查询已有天气资料。'}</p>`:''}${mismatch?`<p class="weather-date-notice">天气对应实际今天，所选行程日期不同（${escapeHTML(context.date || '未知')}）；不能作为该行程日期的天气实况。</p>`:''}<p>${reportedLabel}（北京时间）：${escapeHTML(weatherTimestamp(weather.reportedAt))}</p>${weather.notice?`<p>${escapeHTML(weather.notice)}</p>`:''}${observation && weather.observedAt?`<p>观测时间（北京时间）：${escapeHTML(weatherTimestamp(weather.observedAt))}</p>`:''}<p>查询时间（北京时间）：${escapeHTML(weatherTimestamp(weather.fetchedAt))}</p>${links.length?`<div class="weather-sources"><span>天气资料来源：</span>${links.map(source=>`<a href="${escapeHTML(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(source.title || '查看天气来源')}</a>`).join('')}</div>`:weather.sourceType==='WEB_SEARCH'?'<p>暂无可核验的 HTTPS 来源链接。</p>':''}${(conditions.warnings || []).filter(w=>!mismatch || w.code!=='WEATHER_DIFFERENT_DATE').map(w=>`<p>${escapeHTML(w.message || w)}</p>`).join('')}`;
+  const probability=weather.rainProbability;
+  const hasRain=finite(probability) && probability>=0 && probability<=100;
+  const rain=hasRain ? escapeHTML(probability)+'<small>%</small>' : '暂无数据';
+  const description=escapeHTML(weather.description || '天气数据不可用');
+  const crowdKnown=crowd.value!=null && crowd.value!=='';
+  const weatherHTML=`<div class="wk"><div class="l">${label}</div><div class="v${forecast?' weather-range':''}">${escapeHTML(temperature)}<small>°C</small></div><div class="s">${forecast?'当日高低温范围，非此刻观测':sourceName(weather.sourceType)}</div></div>
+    <div class="wk"><div class="l">${weather.rainSource?'最高降水概率':'降水概率'}</div><div class="v" ${hasRain?'':'style="font-size:16px"'}>${rain}</div><div class="s">${weather.rainSource?`<a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">${escapeHTML(weather.rainScope || '首个定位点附近')} · Open-Meteo</a>`:hasRain?description:'气象源未提供概率'}</div></div>
+    <div class="wk"><div class="l">${crowdKnown?'客流':'天气状况'}</div><div class="v" style="font-size:17px;overflow-wrap:anywhere;line-height:1.35">${crowdKnown?escapeHTML(crowd.value):description}</div><div class="s">${crowdKnown?sourceName(crowd.sourceType):'暂无景区客流数据'}</div></div>`;
+  const detailsHTML=`<p class="weather-identity"><b>${escapeHTML(weather.city || context.city || '城市待核实')}</b> · 天气日期 ${escapeHTML(weather.date || '未提供')} · ${forecast?'预报':observation?'观测':'类型未提供'}</p>${weather.sourceType==='WEB_SEARCH'?`<p>真实联网天气 · ${context.dataMode==='DEMO'?'当前行程为 DEMO 演示行程，天气不是 MOCK 数据。':'已获取实时天气资料。'}</p>`:''}${mismatch?`<p class="weather-date-notice">天气对应实际今天，所选行程日期不同（${escapeHTML(context.date || '未知')}）；不能作为该行程日期的天气实况。</p>`:''}<p>${reportedLabel}（北京时间）：${escapeHTML(weatherTimestamp(weather.reportedAt))}</p>${weather.notice?`<p>${escapeHTML(weather.notice)}</p>`:''}${observation && weather.observedAt?`<p>观测时间（北京时间）：${escapeHTML(weatherTimestamp(weather.observedAt))}</p>`:''}<p>查询时间（北京时间）：${escapeHTML(weatherTimestamp(weather.fetchedAt))}</p>${links.length?`<div class="weather-sources"><span>天气资料来源：</span>${links.map(source=>`<a href="${escapeHTML(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(source.title || '查看天气来源')}</a>`).join('')}</div>`:weather.sourceType==='WEB_SEARCH'?'<p>暂无可核验的 HTTPS 来源链接。</p>':''}${(conditions.warnings || []).filter(w=>!mismatch || w.code!=='WEATHER_DIFFERENT_DATE').map(w=>`<p>${escapeHTML(w.message || w)}</p>`).join('')}`;
   const available=hasWeatherData(weather);
   return {stamp:weather.queryState==='NOT_QUERIED'?'尚未查询':!available?'数据不可用':weather.status==='AVAILABLE'?(forecast?'天气预报':'天气观测'):weather.status || '数据不可用',weatherHTML:available?weatherHTML:'<p class="weather-unavailable">未查找到天气</p>',detailsHTML:available?detailsHTML:weather.notice?`<p>${escapeHTML(weather.notice)}</p>`:''};
 }
@@ -111,13 +118,44 @@ export function renderShell(user, capabilities) {
   $('.map-feet .l').innerHTML = '<b>地点按 1、2、3 顺序标记</b><span>放大后可核对地点并规划路线</span>';
   $('.map').closest('.panel').querySelector('.stamp').textContent = '高德地图';
   $('.map').closest('.panel').querySelector('.t b').textContent = '行程地图';
-  const pref = document.querySelector('.nav a[href="#conditions"]');
-  pref.dataset.action = 'preferences';
-  const tripNav = document.querySelector('.nav a[href="#timeline"]');
-  tripNav.dataset.action = 'trips';
   $('#simulate .lead-line').textContent = '预览规则推演结果；只有明确采纳后才会更改正式行程。';
   $('#simulate .stamp').textContent = capabilities.llm?.mode==='LLM_PARSE_WITH_RULE_PLANNER' ? '模型解析 · 规则排程' : '规则解析 · 规则排程';
   document.body.dataset.ready = 'true';
+}
+
+export function dayStripHTML(days = [], activeDate = null, {tripId = null, getDayAiStatus = null, showGenerateAll = false} = {}) {
+  const list = days || [];
+  const pills = list.map((day, index) => {
+    const active = day.date === activeDate;
+    const shortDate = String(day.date || '').slice(5);
+    const aiStatus = tripId && getDayAiStatus ? getDayAiStatus(tripId, day.date) : null;
+    const classes = ['day-pill'];
+    if (active) classes.push('is-active');
+    if (aiStatus === 'generating') classes.push('is-generating');
+    else if (aiStatus === 'ready') classes.push('has-proposal');
+    return `<button type="button" class="${classes.join(' ')}" data-action="switch-day" data-date="${escapeHTML(day.date)}"${active ? ' aria-current="date"' : ''}>Day ${index + 1}${shortDate ? ` · ${escapeHTML(shortDate)}` : ''}</button>`;
+  }).join('');
+  const emptyCount = list.filter(day => !(day.stops && day.stops.length)).length;
+  const anyGenerating = Boolean(tripId && getDayAiStatus && list.some(day => getDayAiStatus(tripId, day.date) === 'generating'));
+  const editBtn = list.length
+    ? `<button type="button" class="day-pill day-edit-date-btn" data-action="edit-date-range" title="修改行程起止日期">修改日期</button>`
+    : '';
+  const batchBtn = (showGenerateAll && list.length >= 2 && emptyCount >= 1)
+    ? `<button type="button" class="btn-generate-all" title="只为还没有安排的日期生成 AI 攻略，保留已有行程" data-action="ai-generate-all"${anyGenerating ? ' aria-busy="true"' : ''}>一键规划剩余行程</button>`
+    : '';
+  return pills + editBtn + batchBtn;
+}
+
+export function amapExternalNavURL(stop, city = '') {
+  const name = String(stop?.place?.name || stop?.title || '').trim();
+  const lon = Number(stop?.place?.lon), lat = Number(stop?.place?.lat);
+  const hasCoords = stop?.sourceType !== 'MOCK' && stop?.place?.lon != null && stop?.place?.lat != null
+    && Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lon) <= 180 && Math.abs(lat) <= 90;
+  if (hasCoords) {
+    return `https://uri.amap.com/marker?position=${lon},${lat}&name=${encodeURIComponent(name || '目的地')}`;
+  }
+  const keyword = [String(city || '').trim(), name].filter(Boolean).join(' ').trim() || '目的地';
+  return `https://uri.amap.com/search?keyword=${encodeURIComponent(keyword)}`;
 }
 
 export function renderEmpty(message) {
@@ -125,7 +163,7 @@ export function renderEmpty(message) {
   renderLiveClock();
   $('.masthead-mid').textContent = message;
   $('.kicker').textContent = '个人行程看板';
-  $('h1').textContent = '随行智旅';
+  $('#today h1').textContent = '随行智旅';
   $('.cover-trip').textContent = '';
   $('.cover-details').textContent = '选择目的地，开始你的行程';
   $('.dek').textContent = message;
@@ -137,6 +175,7 @@ export function renderEmpty(message) {
   const nextView=$('.now-next .v');
   nextView.textContent='—';nextView.hidden=false;delete nextView.dataset.nextStopKey;
   $('.next-stop-expired').hidden=true;$('.now-bar').replaceChildren();
+  const dayStrip=$('#dayStrip');if(dayStrip){dayStrip.replaceChildren();dayStrip.hidden=true;}
   $('.ruler').replaceChildren();
   const timeline = $('.col-a');
   timeline.querySelectorAll('.row,.transit,.legend,.integration-timeline,.integration-warnings').forEach(el => el.remove());
@@ -147,7 +186,7 @@ export function renderEmpty(message) {
   $('.sec-tools').innerHTML = button('新建行程','create-trip');
 }
 
-export function renderDashboard(dashboard, user) {
+export function renderDashboard(dashboard, user, tripDays = null, {getDayAiStatus = null} = {}) {
   dashboard=scheduleAt(dashboard);
   const {trip,day,summary:s,current,next,stops,legs} = dashboard;
   const demo = trip.dataMode === 'DEMO';
@@ -156,7 +195,7 @@ export function renderDashboard(dashboard, user) {
   renderLiveClock();
   $('.masthead-mid').innerHTML = `<span>${escapeHTML(trip.city)}</span><span>${escapeHTML(day.date)}</span>${demo?'<span>示例行程</span>':''}`;
   $('.kicker').textContent = `行程日报 · 第 ${day.dayNumber} 天 / 共 ${day.totalDays} 天`;
-  $('h1').innerHTML = heroCityHeading(trip.city);
+  $('#today h1').innerHTML = heroCityHeading(trip.city);
   $('.cover-trip').textContent = trip.title;
   $('.cover-details').textContent = `今日 ${stops.length} 站 · ${demo ? '演示行程 · MOCK' : '个人行程'}`;
   $('.dek').innerHTML = `<span>${time(day.startAt)} 出发</span><i></i><span>${time(day.endAt)} 结束</span><i></i><span>弹性余量 <b>${s.slackMinutes == null ? '待核实' : `${s.slackMinutes} min`}</b></span><span>${s.lockedCount ?? 0} 个锁定节点</span>`;
@@ -165,10 +204,16 @@ export function renderDashboard(dashboard, user) {
   document.querySelectorAll('.fig .v small').forEach(el => el.textContent = '');
   document.querySelectorAll('.fig .n').forEach((el,i) => el.textContent = captions[i]);
   renderScheduleProgress(dashboard);
+  const dayStrip=$('#dayStrip');
+  if(dayStrip){
+    const days=Array.isArray(tripDays) && tripDays.length?tripDays:(trip.days || []);
+    dayStrip.innerHTML=dayStripHTML(days,day.date,{tripId:trip.id,getDayAiStatus,showGenerateAll:!temporal});
+    dayStrip.hidden=!days.length;
+  }
   const liveButton=document.querySelector('[data-action="time-live"]');if(liveButton)liveButton.hidden=!temporal;
   const timeline = $('.col-a');
   timeline.querySelectorAll('.row,.transit,.legend,.integration-timeline,.integration-warnings').forEach(el => el.remove());
-  $('.sec-tools').innerHTML = temporal?button('设置模拟时间','time-settings')+button('返回实时','time-live'):button('AI攻略','ai-guide') + button('添加节点','add-stop') + button('查询交通','refresh-routes') + button('刷新','refresh') + button('导出文字','export');
+  $('.sec-tools').innerHTML = temporal?button('设置模拟时间','time-settings')+button('返回实时','time-live'):button('AI攻略','ai-guide') + button('导入攻略','import-guide') + button('添加节点','add-stop') + button('查询交通','refresh-routes') + button('刷新','refresh') + button('导出 / 路书','export') + '<button type="button" class="txt-btn" id="openRevisionsBtn" data-action="revisions">历史版本</button>';
   const body = document.createElement('div'); body.className = 'integration-timeline';
   body.innerHTML = stops.length ? timelineCardsHTML(stops,legs,trip,{timePreview:temporal}) : '<p class="empty-state">这一天尚无节点，可添加第一站。</p>';
   timeline.append(body);
@@ -246,9 +291,11 @@ function stopHTML(stop,i,stops,legs,trip,{preview=false,timePreview=false,advice
   const mapLink=linkable?`<button class="route-map-link" type="button" data-action="route-map-stop" data-id="${escapeHTML(stop.id)}" aria-label="在地图查看第 ${i+1} 站：${escapeHTML(stop.title)}">在地图查看 <i aria-hidden="true">↗</i></button>`:'';
   const photo=photoForPlace(stop,trip?.city);
   const details=stop.id==null?'':`<button type="button" class="place-details-button" data-action="place-details" data-id="${escapeHTML(stop.id)}" data-place-scope="${scope}" aria-label="查看${escapeHTML(stop.title)}的景点详情" aria-haspopup="dialog">景点详情 <span aria-hidden="true">→</span></button>`;
+  const navLink=`<a class="place-nav-ext-link" href="${escapeHTML(amapExternalNavURL(stop,trip?.city))}" target="_blank" rel="noopener noreferrer" aria-label="在高德地图导航至${escapeHTML(stop.title)}">高德导航 <span aria-hidden="true">↗</span></a>`;
+  const foodBtn=linkable?`<button type="button" class="place-food-button" data-action="nearby-food" data-id="${escapeHTML(stop.id)}" aria-label="查看${escapeHTML(stop.title)}附近美食">附近美食</button>`:'';
   const html = `<article class="row ${stopClass(stop)}" data-place-card${linkable?` data-route-stop="${escapeHTML(stop.id)}" tabindex="-1" aria-label="第 ${i+1} 站：${escapeHTML(stop.title)}"`:''}${stop.clockAligned?` data-clock-stop="${escapeHTML(stop.id)}"`:``}><div class="t">${time(stop.plannedStartAt)}<s>– ${time(stop.forecastEndAt || stop.plannedEndAt)}</s><em>${scheduleStatus(stop) || statusName(stop.status)}</em></div>
-    ${placePhotoHTML(photo,{lookupId:!preview && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
-    <div class="place-card-copy"><h3>${title} <span class="code">STOP ${String(i+1).padStart(2,'0')} · ${sourceName(stop.sourceType)}</span></h3>${note?`<p>${escapeHTML(note)}</p>`:''}<div class="facts"><span>${escapeHTML(durationLabel(stop))}</span>${preview?'<span>地点及开放时间待核实</span>':''}${stop.arrivalDeadline ? `<span>到达截止 <b>${time(stop.arrivalDeadline)}</b></span>` : ''}${stop.timeLocked || stop.mustKeep ? '<span>锁定节点</span>' : ''}${stop.actualEndAt ? `<span>实际结束 ${time(stop.actualEndAt)}</span>` : ''}</div><div data-ai-stop-id="${escapeHTML(stop.id)}">${renderAdvice?`<div class="ai-inline-advice"><span class="ai-advice-label">AI参观建议 · 非官方事实</span><p class="ai-plain-text">${escapeHTML(renderAdvice)}</p></div>`:''}</div><div class="place-card-links">${details}${mapLink}</div></div>
+    ${placePhotoHTML(photo,{kind:stop.kind,lookupId:!preview && (photo?.imageId || canFindPlacePhoto(stop))?stop.id:null})}
+    <div class="place-card-copy"><h3>${title} <span class="code">STOP ${String(i+1).padStart(2,'0')} · ${sourceName(stop.sourceType)}</span></h3>${note?`<p>${escapeHTML(note)}</p>`:''}<div class="facts"><span>${escapeHTML(durationLabel(stop))}</span>${preview?'<span>地点及开放时间待核实</span>':''}${stop.arrivalDeadline ? `<span>到达截止 <b>${time(stop.arrivalDeadline)}</b></span>` : ''}${stop.timeLocked || stop.mustKeep ? '<span>锁定节点</span>' : ''}${stop.actualEndAt ? `<span>实际结束 ${time(stop.actualEndAt)}</span>` : ''}</div><div data-ai-stop-id="${escapeHTML(stop.id)}">${renderAdvice?`<div class="ai-inline-advice"><span class="ai-advice-label">${stop.sourceType==='LOCAL'?'出行提示':'AI参观建议 · 非官方事实'}</span><p class="ai-plain-text">${escapeHTML(renderAdvice)}</p></div>`:''}</div><div class="place-card-links">${details}${mapLink}${navLink}${foodBtn}</div></div>
     <div class="state"><b>${scheduleStatus(stop) || statusName(stop.status)}</b></div>
     <div class="control">${controls.join('')}</div></article>`;
   const next = stops[i+1];
@@ -257,10 +304,19 @@ function stopHTML(stop,i,stops,legs,trip,{preview=false,timePreview=false,advice
   return html+travelRowHTML(stop,next,leg,{preview});
 }
 
-export function placePhotoHTML(photo,{detail=false,lookupId=null,overlay=''}={}){
-  const icon='<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="5" width="24" height="22" rx="4"/><circle cx="21" cy="12" r="2.4"/><path d="m5 23 7-8 4 4 3-3 8 7"/></svg>';
+// Illustrations never enter the real photo cache or gallery.
+function placeIllustration(kind){
+  if(kind==='MEAL')return ['tea','餐饮示意图','Dim_sum.jpg','ProjectManhattan','3.0'];
+  if(kind==='REST')return ['garden','休憩示意图','20260424 Longjing Village.jpg','Windmemories','4.0'];
+  if(kind==='PERFORMANCE')return ['night','夜景示意图','Canton_Tower_at_night_Guangzhou_2024_dllu.jpg','Daniel Lu','4.0'];
+  return ['lake','旅行示意图','West_Lake_Panorama_at_Dusk.jpg','Yinweichen','4.0'];
+}
+
+export function placePhotoHTML(photo,{kind,detail=false,lookupId=null,overlay=''}={}){
+  const [scene,caption,file,author,license]=placeIllustration(kind);
+  const illustration=`<span class="place-photo-empty" data-scene="${scene}"${photo?' hidden':''}><span class="scene-credit">${caption} · <a href="https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file)}" target="_blank" rel="noopener noreferrer">${author}</a> · <a href="https://creativecommons.org/licenses/by-sa/${license}/" target="_blank" rel="noopener noreferrer">CC BY-SA ${license}</a></span><span data-photo-label>暂无实景照片</span></span>`;
   const lookup=lookupId!=null?` data-photo-lookup="${escapeHTML(lookupId)}"${photo?` data-photo-existing="true" data-photo-image-id="${escapeHTML(photo.imageId)}"`:''}`:'';
-  return `<figure class="place-photo${detail?' place-photo-detail':''}"${lookup}><div class="place-photo-frame">${photo?`<img data-place-photo src="${escapeHTML(photo.src)}" alt="${escapeHTML(photo.label)}" loading="${detail?'eager':'lazy'}" decoding="async">`:''}<span class="place-photo-empty"${photo?' hidden':''}>${icon}<span data-photo-label>暂无实景照片</span></span>${overlay}</div>${photo?`<figcaption><a href="${escapeHTML(photo.sourceUrl)}" target="_blank" rel="noopener noreferrer">${detail?escapeHTML(photo.label)+' · ':photo.caption?escapeHTML(photo.caption)+' · ':''}${escapeHTML(photo.author)}</a> · <a href="${escapeHTML(photo.licenseUrl)}" target="_blank" rel="noopener noreferrer">${escapeHTML(photo.license)}</a></figcaption>`:''}</figure>`;
+  return `<figure class="place-photo${detail?' place-photo-detail':''}"${lookup}><div class="place-photo-frame">${photo?`<img data-place-photo src="${escapeHTML(photo.src)}" alt="${escapeHTML(photo.label)}" loading="${detail?'eager':'lazy'}" decoding="async">`:''}${illustration}${overlay}</div>${photo?`<figcaption><a href="${escapeHTML(photo.sourceUrl)}" target="_blank" rel="noopener noreferrer">${detail?escapeHTML(photo.label)+' · ':photo.caption?escapeHTML(photo.caption)+' · ':''}${escapeHTML(photo.author)}</a> · <a href="${escapeHTML(photo.licenseUrl)}" target="_blank" rel="noopener noreferrer">${escapeHTML(photo.license)}</a></figcaption>`:''}</figure>`;
 }
 
 export function travelRowHTML(stop,next,leg,{preview=false}={}){
@@ -289,5 +345,6 @@ export function renderConditions(conditions,context={}) {
   const view=weatherView(conditions,context);
   $('#conditions .stamp').textContent=view.stamp;
   $('#conditions .weather').innerHTML=view.weatherHTML;
-  $('#conditions .spark').innerHTML=`${context.timePreview?'<p class="time-weather-basis">所选日期的天气资料；日预报不代表该时刻的逐小时实况。</p>':''}${view.detailsHTML}<div class="weather-query-actions">${context.timePreview?button('重新查询模拟日期天气','time-weather'):button('查询实时天气','weather-search')+button('AI天气分析','ai-weather')}</div><p data-weather-query-status role="status" aria-live="polite"></p><div class="ai-weather-entry"><div data-ai-weather></div></div>`;
+  const detailsBlock=view.detailsHTML?`<details class="conditions-meta-details"><summary>天气来源与观测时间</summary>${view.detailsHTML}</details>`:'';
+  $('#conditions .spark').innerHTML=`${context.timePreview?'<p class="time-weather-basis">所选日期的天气资料；日预报不代表该时刻的逐小时实况。</p>':''}${detailsBlock}<div class="weather-query-actions">${context.timePreview?button('重新查询模拟日期天气','time-weather'):button('查询实时天气','weather-search')+button('AI天气分析','ai-weather')}</div><p data-weather-query-status role="status" aria-live="polite"></p><div class="ai-weather-entry"><div data-ai-weather></div></div>`;
 }

@@ -24,7 +24,7 @@ from .deepseek import GuideError, settings
 from .schemas import Strict, Versioned
 from .store import fail, find_stop
 
-NOTICE='DeepSeek根据联网资料整理，可能存在遗漏；开放、票价、预约等信息请以场所最新官方公告为准。'
+NOTICE='根据公开资料整理，可能存在遗漏；开放、票价、预约等信息请以场所最新官方公告为准。'
 GENERIC_PLACE_RE=re.compile(r'就近|一带|周边|尚未|待定|老字号茶楼|特色茶餐|午茶午餐|\bMOCK\b',re.I)
 ACTIVITY_SUFFIX_RE=re.compile(r'(?:夜景打卡|实景演出|散步|漫步|游览|参观|打卡|拍照|休息|茶歇|午餐|晚餐|早餐|午饭|晚饭|用餐|吃饭|夜景|演出)$')
 AMAP_GENERIC_SUFFIX_RE=re.compile(

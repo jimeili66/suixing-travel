@@ -14,9 +14,22 @@ export function mountExplore(root,{state,dialog,closeDialog,pending,authDialog,n
   const city=()=>form.elements.city.value.trim();
   const weather=root.querySelector('.sx-weather');
   let timer,epoch=0;
+  function weatherFxKind(days){
+    const text=String(days?.[0]?.dayweather || days?.[0]?.description || days?.[0]?.weather || '').trim();
+    if(/雪|冰雹/.test(text))return 'snow';
+    if(/雨|雷/.test(text))return 'rain';
+    if(/晴/.test(text))return 'sun';
+    if(text)return 'cloud';
+    return 'sun';
+  }
   async function forecast(force=false){
     const id=++epoch,name=city(),start=form.elements.startDate.value;
-    const draw=days=>{if(id===epoch && weather.isConnected)weather.innerHTML=forecastHTML(name,start,days);};
+    const draw=days=>{
+      if(id===epoch && weather.isConnected){
+        weather.innerHTML=forecastHTML(name,start,days);
+        weather.dataset.weatherFx=weatherFxKind(days);
+      }
+    };
     if(!name||!account)return draw([]);
     const cached=forecastCache.get(name);
     if(!force && cached?.until>Date.now())return draw(cached.days);

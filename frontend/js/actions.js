@@ -19,7 +19,7 @@ import {expandPlacePhoto} from './place-detail-motion.js?v=place-expand-1';
 import {mountCoverGallery} from './cover-gallery.js?v=place-area-photo-2';
 import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML,dayStripHTML} from './render.js?v=multi-day-ui-1';
 import {addPackingItem} from './packing-items.js';
-import {mountExplore} from './home-explore.js?v=routes-2';
+import {mountExplore} from './home-explore.js?v=motion-1';
 import {startHomePlan} from './home-plan.js?v=1';
 import {buildHomeTrip,matchHomeTrips,dashboardIcon,homeDashboardHTML} from './home-dashboard.js?v=local1';
 import {startLiveClock,renderLiveClock,setClockPreview} from './live-clock.js?v=aligned-clock-20261116';

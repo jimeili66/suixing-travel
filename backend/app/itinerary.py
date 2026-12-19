@@ -14,7 +14,7 @@ import httpx
 from pydantic import Field, ValidationError, field_validator
 
 from .database import ident, utcnow
-from .deepseek import GenerationCancelled, GuideError, IncompleteModelOutput, active_deadline, generate_guide, is_generation_cancelled, plain_text, settings
+from .deepseek import GenerationCancelled, GuideError, IncompleteModelOutput, active_deadline, generate_guide, is_generation_cancelled, key_candidates, plain_text, settings
 from .planner import effective_now
 from .schemas import Strict
 
@@ -255,13 +255,15 @@ def generate_itinerary(trip, day_date, conditions, transport=None, travel_times=
             '滨水风光、山景生态或本地特色美食街区（避开前两天已游片区）',
             '现代艺术场馆、文创园与特色市集片区（避开前三天已游片区）',
             '近郊自然风景区、古镇或慢节奏茶馆漫步片区（避开前面已游片区）',
+            '特色人文故居、高校或书店街区与本地老字号片区（避开前面已游片区）',
+            '休闲湿地公园、观景台与特色商业街区收官路线（避开前面已游片区）',
         ]
         day_focus = focus_pool[(day_index - 1) % len(focus_pool)]
         context['dayTheme'] = day_focus
     if popular_pois:
         fresh_pois = [p for p in popular_pois if p['name'].casefold() not in avoid_seen]
         if total_days > 1 and len(fresh_pois) >= 3:
-            step = max(2, len(fresh_pois) // min(total_days, 5))
+            step = max(2, len(fresh_pois) // min(total_days, 6))
             shift = ((day_index - 1) * step) % len(fresh_pois)
             fresh_pois = fresh_pois[shift:] + fresh_pois[:shift]
         chosen_pois = (fresh_pois + [p for p in popular_pois if p not in fresh_pois])[:8]
@@ -290,10 +292,18 @@ kind只能为ATTRACTION、MEAL、REST、PERFORMANCE、CUSTOM。visitMinutes为15
                 budget_left = deadline - time.monotonic()
                 if budget_left <= 0:
                     raise httpx.ReadTimeout('Total generation timeout exceeded')
-                response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions', headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
-                                       json={'model': config['DEEPSEEK_MODEL'], 'messages': messages, 'response_format': {'type': 'json_object'},
-                                             'thinking': {'type': 'disabled'}, 'max_tokens': 2600, 'stream': False},
-                                       timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
+                keys_to_try = key_candidates(config)
+                response = None
+                for key_idx, api_key in enumerate(keys_to_try):
+                    budget_left = deadline - time.monotonic()
+                    if budget_left <= 0:
+                        raise httpx.ReadTimeout('Total generation timeout exceeded')
+                    response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions', headers={'Authorization': 'Bearer ' + api_key},
+                                           json={'model': config['DEEPSEEK_MODEL'], 'messages': messages, 'response_format': {'type': 'json_object'},
+                                                 'thinking': {'type': 'disabled'}, 'max_tokens': 2600, 'stream': False},
+                                           timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
+                    if response.status_code == 200 or key_idx + 1 >= len(keys_to_try) or response.status_code not in (402, 429, 500, 502, 503, 504):
+                        break
                 if is_generation_cancelled():
                     raise GenerationCancelled()
                 if time.monotonic() > deadline:

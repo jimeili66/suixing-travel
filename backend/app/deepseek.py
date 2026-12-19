@@ -5,6 +5,7 @@ import json
 import ipaddress
 import os
 import re
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,7 +19,7 @@ from .database import ROOT, utcnow
 from .schemas import Strict
 from .planner import effective_now
 
-TOTAL_GENERATION_TIMEOUT_SECONDS = 80.0
+TOTAL_GENERATION_TIMEOUT_SECONDS = 85.0
 _GENERATION_DEADLINE: ContextVar[float | None] = ContextVar('suixing_ai_deadline', default=None)
 _GENERATION_CANCEL: ContextVar[object | None] = ContextVar('suixing_ai_cancel', default=None)
 
@@ -73,8 +74,37 @@ def weather_budget(default: float = 40.0) -> tuple[float, bool]:
     return min(15.0, max(0.05, remaining * 0.35)) if remaining > 0 else 0.0, True
 
 
+_KEY_RR_LOCK = threading.Lock()
+_KEY_RR_INDEX = 0
+
+
+def api_key_pool(config: dict) -> list[str]:
+    keys = [k.strip() for k in (config.get('DEEPSEEK_API_KEYS') or []) if isinstance(k, str) and k.strip()]
+    primary = (config.get('DEEPSEEK_API_KEY') or '').strip()
+    if primary and primary not in keys:
+        keys.insert(0, primary)
+    return keys
+
+
+def key_candidates(config: dict) -> list[str]:
+    """Return configured API keys rotated by thread-safe round-robin index."""
+    global _KEY_RR_INDEX
+    pool = api_key_pool(config)
+    if len(pool) <= 1:
+        return pool
+    with _KEY_RR_LOCK:
+        start = _KEY_RR_INDEX % len(pool)
+        _KEY_RR_INDEX += 1
+    return pool[start:] + pool[:start]
+
+
+def next_api_key(config: dict) -> str:
+    keys = key_candidates(config)
+    return keys[0] if keys else ''
+
+
 def settings(web=False):
-    defaults={'DEEPSEEK_API_KEY':'','DEEPSEEK_MODEL':'deepseek-flash','DEEPSEEK_BASE_URL':'https://api.deepseek.com',
+    defaults={'DEEPSEEK_API_KEY':'','DEEPSEEK_API_KEYS':'','DEEPSEEK_MODEL':'deepseek-flash','DEEPSEEK_BASE_URL':'https://api.deepseek.com',
               'DEEPSEEK_WEB_API_KEY':'','DEEPSEEK_WEB_MODEL':'','DEEPSEEK_WEB_BASE_URL':''}
     values = {}
     path = ROOT / '.env'
@@ -84,9 +114,20 @@ def settings(web=False):
             if separator and key.strip() in defaults:
                 values[key.strip()] = value.strip().strip('"').strip("'")
     config={key:os.environ[key] if key in os.environ else values.get(key) or default for key,default in defaults.items()}
+    env_overrode_primary = 'DEEPSEEK_API_KEY' in os.environ and os.environ['DEEPSEEK_API_KEY'].strip() != values.get('DEEPSEEK_API_KEY', '').strip()
+    if env_overrode_primary and 'DEEPSEEK_API_KEYS' not in os.environ:
+        config['DEEPSEEK_API_KEYS'] = ''
     if web:
         for suffix in ('API_KEY','MODEL','BASE_URL'):
             config['DEEPSEEK_'+suffix]=config['DEEPSEEK_WEB_'+suffix] or config['DEEPSEEK_'+suffix]
+        if config['DEEPSEEK_WEB_API_KEY']:
+            config['DEEPSEEK_API_KEYS'] = ''
+    pool = []
+    for raw_part in [config['DEEPSEEK_API_KEY'], *(config['DEEPSEEK_API_KEYS'].split(','))]:
+        part = raw_part.strip()
+        if part and part not in pool:
+            pool.append(part)
+    primary = pool[0] if pool else ''
     endpoint=config['DEEPSEEK_BASE_URL'].strip().rstrip('/')
     try:
         parsed=urlsplit(endpoint)
@@ -98,7 +139,7 @@ def settings(web=False):
         if invalid:raise ValueError('Invalid API endpoint')
     except ValueError as error:
         raise GuideError(503,'DEEPSEEK_ENDPOINT_INVALID','AI接口地址配置无效，请检查本地配置。') from error
-    return {'DEEPSEEK_API_KEY':config['DEEPSEEK_API_KEY'],'DEEPSEEK_MODEL':config['DEEPSEEK_MODEL'],'DEEPSEEK_BASE_URL':endpoint}
+    return {'DEEPSEEK_API_KEY':primary,'DEEPSEEK_API_KEYS':pool,'DEEPSEEK_MODEL':config['DEEPSEEK_MODEL'],'DEEPSEEK_BASE_URL':endpoint}
 
 
 def capability():
@@ -204,8 +245,9 @@ def generate_guide(trip, day_date, conditions, transport=None, total_timeout=Non
                 budget_left = deadline - time.monotonic()
                 if budget_left <= 0:
                     raise httpx.ReadTimeout('Total generation timeout exceeded')
+                active_key = next_api_key(config)
                 response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions',
-                                       headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
+                                       headers={'Authorization': 'Bearer ' + active_key},
                                        json={'model': config['DEEPSEEK_MODEL'], 'messages': messages,
                                              'response_format': {'type': 'json_object'}, 'thinking': {'type': 'disabled'},
                                              'max_tokens': 3000, 'stream': False},

@@ -9,7 +9,7 @@ import re
 import httpx
 
 from .database import ident
-from .deepseek import GuideError, plain_text, settings
+from .deepseek import GuideError, key_candidates, plain_text, settings
 
 SHANGHAI = timezone(timedelta(hours=8))
 
@@ -25,7 +25,6 @@ def _deepseek_json(messages: list[dict], *, timeout: float = 65.0, max_tokens: i
     cfg = settings()
     if not cfg['DEEPSEEK_API_KEY']:
         raise GuideError(503, 'DEEPSEEK_NOT_CONFIGURED', '请先在本地 .env 配置 DEEPSEEK_API_KEY 后再使用 AI 解析功能。')
-    headers = {'Authorization': f"Bearer {cfg['DEEPSEEK_API_KEY']}", 'Content-Type': 'application/json'}
     body = {
         'model': cfg['DEEPSEEK_MODEL'],
         'messages': messages,
@@ -37,7 +36,13 @@ def _deepseek_json(messages: list[dict], *, timeout: float = 65.0, max_tokens: i
     }
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)), trust_env=False) as client:
-            resp = client.post(f"{cfg['DEEPSEEK_BASE_URL']}/chat/completions", headers=headers, json=body)
+            keys_to_try = key_candidates(cfg)
+            resp = None
+            for key_idx, api_key in enumerate(keys_to_try):
+                headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
+                resp = client.post(f"{cfg['DEEPSEEK_BASE_URL']}/chat/completions", headers=headers, json=body)
+                if resp.status_code == 200 or key_idx + 1 >= len(keys_to_try) or resp.status_code not in (402, 429, 500, 502, 503, 504):
+                    break
     except httpx.TimeoutException as error:
         raise GuideError(504, 'DEEPSEEK_TIMEOUT', 'AI 解析超时，请稍后重试。') from error
     except httpx.HTTPError as error:

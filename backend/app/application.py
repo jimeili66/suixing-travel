@@ -698,7 +698,7 @@ def create_app(database_url=None, demo_enabled=None, data_dir=None, uploads_dir=
                     return ok(existing)
 
                 blank = kind == 'ITINERARY' and not next(d for d in latest['days'] if d['date']==selected_date)['stops']
-                budget = min(ai_budget, 72.0 if blank else 75.0)
+                budget = min(ai_budget, 82.0 if blank else 85.0)
                 drafts = []
                 async def run_work():
                     with deepseek.generation_deadline(budget, cancel_event=flight.cancelled):

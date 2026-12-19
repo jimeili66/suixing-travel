@@ -1,7 +1,7 @@
 import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=multi-day-ui-1';
 import {guideToText,stripExpiredWeather} from './ai-guide.js?v=recovery1';
 
-export const MAX_AI_WAIT_SECONDS=80;
+export const MAX_AI_WAIT_SECONDS=90;
 
 export function waitingStage(elapsedSeconds=0,maxWaitSeconds=MAX_AI_WAIT_SECONDS){
   const limit=Math.max(1,Math.round(maxWaitSeconds || MAX_AI_WAIT_SECONDS));

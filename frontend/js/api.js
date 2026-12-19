@@ -19,7 +19,7 @@ export async function api(path, {method = 'GET', body, signal} = {}) {
   const abort=()=>controller.abort();
   if(signal?.aborted)abort();
   else signal?.addEventListener('abort',abort,{once:true});
-  const timer=setTimeout(abort,multipart?120000:method==='GET'?30000:90000);
+  const timer=setTimeout(abort,multipart?120000:method==='GET'?30000:100000);
   const combined=controller.signal;
   let response,payload;
   try {

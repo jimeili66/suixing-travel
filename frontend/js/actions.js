@@ -167,28 +167,43 @@ async function generateAllEmptyDays(){
     }
   }
   const concurrency=Math.min(queue.length,5);
-  notify(`正在一口气同时规划全部 ${queue.length} 天行程，完成后可一键保存全部天数…`);
+  notify(`正在一口气同时规划全部 ${queue.length} 天行程，完成后将自动保存…`);
   try{
     await Promise.all(Array.from({length:concurrency},()=>worker()));
-    if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
-    else if(current()){
+    if(current()){
       const readyCount=timelineController.getReadyProposals(tripId).length;
-      notify(readyCount>=2?`全部天数已规划完成，可点击顶部“一键保存全部 ${readyCount} 天”！`:'全部天数已规划完成，请点击上方各日期标签查看并保存。');
+      if(readyCount>0 && owner()){
+        await saveAllReadyProposals({auto:true,failedDates:failures});
+      }else if(failures.length){
+        notify('请检查以下日期的规划结果：'+failures.join('、'));
+      }
     }
   }finally{
     if(activeBatch===batch)activeBatch=null;
     renderDayStrip();
   }
 }
-async function saveAllReadyProposals(){
+async function autoSaveCurrentProposal(){
+  if(!owner() || state.timePreview || !state.trip)return false;
+  const res=timelineController.getResult();
+  if(!res?.isProposal || !res.proposalId || proposalTimeExpired(res))return false;
+  return timelineController.save();
+}
+async function runAIGuideAndAutoSave({force=false,refresh=false}={}){
+  if(!requireValidTime())return false;
+  const ok=await (refresh?timelineController.refresh():timelineController.run({force}));
+  if(ok)await autoSaveCurrentProposal();
+  return ok;
+}
+async function saveAllReadyProposals({auto=false,failedDates=[]}={}){
   if(!requireTrip() || !owner())return;
-  if(state.timePreview)return notify('请先返回实时，再保存正式行程。');
+  if(state.timePreview)return auto?undefined:notify('请先返回实时，再保存正式行程。');
   const tripId=state.trip.id;
   const proposals=timelineController.getReadyProposals(tripId);
-  if(!proposals.length)return notify('当前没有待保存的多天 AI 方案。');
+  if(!proposals.length)return auto?undefined:notify('当前没有待保存的多天 AI 方案。');
   let savedCount=0;
   let version=state.trip.version;
-  notify(`正在保存全部 ${proposals.length} 天行程…`);
+  if(!auto)notify(`正在保存全部 ${proposals.length} 天行程…`);
   for(const item of proposals){
     try{
       const res=await api(`/trips/${enc(tripId)}/days/${enc(item.date)}/ai-itinerary/${enc(item.proposalId)}/apply`,{method:'POST',body:{expectedVersion:version}});
@@ -201,7 +216,8 @@ async function saveAllReadyProposals(){
   }
   if(savedCount>0){
     await loadTrip(tripId,state.date);
-    notify(`已保存全部 ${savedCount} 天行程到正式日程！`);
+    const tail=failedDates.length?`（另有未完成日期：${failedDates.join('、')}）`:'';
+    notify(`全部 ${savedCount} 天行程已生成并自动保存！${tail}`);
   }
 }
 function returnOriginalTimeline(){
@@ -464,9 +480,16 @@ async function loadTrip(id,date) {
   updateScheduleWindow();
   loadInlineMap(dashboard);
   state.timelineRestore=timelineController.restore().then(restored=>{
+    if(restored && state.trip?.id===trip.id && state.date===chosenDate && !activeBatch && owner() && !state.timePreview){
+      const currentRes=timelineController.getResult();
+      if(currentRes?.isProposal && currentRes.proposalId && !proposalTimeExpired(currentRes)){
+        void autoSaveCurrentProposal();
+        return restored;
+      }
+    }
     if(!restored && state.trip?.id===trip.id && state.date===chosenDate &&
        activeBatch?.tripId===trip.id && activeBatch.queued?.has(chosenDate) && !timelineController.isPending(trip.id,chosenDate)){
-      renderAITimelineState({status:'LOADING',message:'正在多日批量规划中，即将轮到这一天…',hint:'其余天数正在并发生成，马上就开始规划这一天。',elapsedSeconds:0,maxWaitSeconds:80,percent:15,elapsedText:'排队中'});
+      renderAITimelineState({status:'LOADING',message:'正在多日批量规划中，即将轮到这一天…',hint:'其余天数正在并发生成，马上就开始规划这一天。',elapsedSeconds:0,maxWaitSeconds:90,percent:15,elapsedText:'排队中'});
     }
     return restored;
   });
@@ -1032,7 +1055,7 @@ const actions={
   'hero-image-refresh':()=>{coverGallery.showCity();return heroImage.refresh();},'hero-image-restore':()=>{coverGallery.showCity();heroImage.restore();},
   auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),'edit-date-range':()=>requireTrip() && editDateRangeDialog(),'switch-day':(_,el)=>{if(!requireTrip())return;const targetDate=el?.dataset?.date;if(!targetDate || targetDate===state.date)return;return loadTrip(state.trip.id,targetDate);},revisions:()=>requireTrip() && revisionsDialog(),'assistant-clear':()=>{if(state.trip && state.date){assistantStore.clear(state.trip.id,state.date);renderAssistantThread();$('#simResult').textContent='对话已清空。';}},preferences:()=>preferencesDialog(),
   refresh:()=>requireTrip() && refresh(),'weather-search':()=>requireTrip() && weatherSearch.run(),'refresh-routes':()=>refreshRoutesDialog(),'add-stop':()=>stopDialog(),'edit-stop':id=>stopDialog(id),complete:id=>progressDialog('complete',id),start:id=>progressDialog('start',id),skip:id=>progressDialog('skip',id),
-  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>requireValidTime() && timelineController.run(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-save-all':()=>saveAllReadyProposals(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>requireValidTime() && timelineController.refresh(),'ai-itinerary-regenerate':()=>requireValidTime() && timelineController.run({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
+  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>runAIGuideAndAutoSave(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-save-all':()=>saveAllReadyProposals(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>runAIGuideAndAutoSave({refresh:true}),'ai-itinerary-regenerate':()=>runAIGuideAndAutoSave({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
   report:()=>{setActivePage('assistant');$('#customInput')?.focus();},
   scenario:(_,el)=>{if(!requireTrip())return;document.querySelectorAll('.scene').forEach(btn=>btn.classList.toggle('active',btn===el));const scenario=el.dataset.scenario;const target= scenario==='QUEUE'?(state.dashboard.next || state.dashboard.current):state.dashboard.current;return simulate(scenario,scenario==='RAIN'?{}:{minutes:scenario==='DELAY'?30:scenario==='QUEUE'?45:25,...(target?{targetStopId:target.id}:{})});},
 };
@@ -1122,7 +1145,7 @@ async function openHomeTool(tool){
   }
   setActivePage('today');
   if(tool==='import')return importGuideDialog();
-  if(tool==='ai-guide' && requireValidTime())return timelineController.run();
+  if(tool==='ai-guide')return runAIGuideAndAutoSave();
 }
 
 function enterHomePlan(id){
@@ -1149,7 +1172,7 @@ function enterHomePlan(id){
     current:()=>state.loadId===epoch && state.trip?.id===id && !state.timePreview && document.body.dataset.page==='today',
     validTime:requireValidTime,
     reveal:()=>$('.integration-timeline')?.scrollIntoView({block:'nearest'}),
-  }).catch(error=>showError(error));
+  }).then(started=>{if(started)return autoSaveCurrentProposal();}).catch(error=>showError(error));
 }
 
 async function resumeHomeTrip(id,plan=false){

@@ -1171,9 +1171,10 @@ dialog.place-detail-dialog .place-photo-detail::after {
   pointer-events: none;
 }
 dialog.place-detail-dialog .place-photo-detail .place-photo-frame {
-  width: min(920px, 100%);
-  min-height: clamp(320px, 56dvh, 520px);
-  height: clamp(320px, 56dvh, 520px);
+  width: min(1040px, 100%);
+  aspect-ratio: 16 / 9;
+  min-height: clamp(280px, 48dvh, 520px);
+  max-height: 60dvh;
   margin: 0 auto;
   border-radius: 22px;
   overflow: hidden;

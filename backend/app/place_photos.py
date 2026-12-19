@@ -261,6 +261,27 @@ def _trusted_amap_image_url(value):
         return False
 
 
+def _photo_quality_score(raw_bytes):
+    """Score real photo bytes by resolution and panoramic landscape framing."""
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            w, h = im.size
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return 999.0, True
+    ratio = w / max(1, h)
+    if 1.45 <= ratio <= 2.6:
+        pano_bonus = 2.8
+    elif 1.22 <= ratio < 1.45:
+        pano_bonus = 1.9
+    elif 0.95 <= ratio < 1.22:
+        pano_bonus = 1.0
+    else:
+        pano_bonus = 0.4
+    score = (min(w * h, 1920 * 1280) / 100000.0) * pano_bonus
+    is_hd_pano = w >= 960 and 1.3 <= ratio <= 2.6
+    return score, is_hd_pano
+
+
 def _validated_jpeg_bytes(raw_bytes):
     if not raw_bytes or len(raw_bytes) > MAX_BYTES:
         return None
@@ -404,11 +425,14 @@ class PlacePhotos:
             if not stop_search.is_set():
                 return source(region, search_names, stop_search)
 
+        best_hit = None
+        best_score = -1.0
         try:
             while pending or sources:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    unavailable = True
+                    if best_hit is None:
+                        unavailable = True
                     break
                 if sources:
                     pending.add(_PHOTO_WORKERS.submit(fetch, sources.pop(0)))
@@ -421,12 +445,23 @@ class PlacePhotos:
                         unavailable = True
                         continue
                     if hit:
-                        stop_search.set()
-                        return self._save(city, stop, *hit)
+                        score, is_hd_pano = _photo_quality_score(hit[1])
+                        if best_hit is None or score > best_score:
+                            best_hit, best_score = hit, score
+                        if is_hd_pano:
+                            stop_search.set()
+                            return self._save(city, stop, *best_hit)
+                        # Keep this photo as guaranteed fallback while giving other sources
+                        # up to 1.8s to return a sharper, wider panoramic landscape photo.
+                        deadline = min(deadline, time.monotonic() + 1.8)
+                        while sources:
+                            pending.add(_PHOTO_WORKERS.submit(fetch, sources.pop(0)))
         finally:
             stop_search.set()
             for task in pending:
                 task.cancel()
+        if best_hit is not None:
+            return self._save(city, stop, *best_hit)
         result = {'status': 'UNAVAILABLE' if unavailable else 'NOT_FOUND', **recheck_marker}
         try:
             return self._save(city, stop, result)
@@ -454,7 +489,7 @@ class PlacePhotos:
                     if cancelled.is_set(): return None
                     file_title='File:' + page['pageimage']
                     result=self._get_json(client,COMMONS,{'action':'query','format':'json','formatversion':2,'titles':file_title,'redirects':1,
-                        'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiurlwidth':960,'iiextmetadatafilter':'Artist|LicenseUrl'})
+                        'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiurlwidth':1600,'iiextmetadatafilter':'Artist|LicenseUrl'})
                     if 'error' in result:
                         raise ValueError('Commons error')
                     for entry in result.get('query',{}).get('pages',[])[:1]:
@@ -569,7 +604,9 @@ class PlacePhotos:
                     if not _amap_poi_matches(poi, query, region):
                         continue
                     best_choice = None
-                    for photo in (poi.get('photos') or [])[:4]:
+                    raw_photos = list(poi.get('photos') or [])
+                    raw_photos.sort(key=lambda ph: 0 if 'aos-comment.amap.com' in str(ph.get('url') or '') else 1)
+                    for photo in raw_photos[:5]:
                         # Stop once a sufficiently large landscape is available.
                         if best_choice and best_choice[2]:
                             break
@@ -586,13 +623,12 @@ class PlacePhotos:
                                 jpg = _validated_jpeg_bytes(img_res.content)
                                 if not jpg:
                                     continue
+                                score, is_hd_pano = _photo_quality_score(jpg)
                                 with Image.open(io.BytesIO(jpg)) as im:
                                     w, h = im.size
                                 ratio = w / max(1, h)
-                                landscape_bonus = 2.0 if 1.25 <= ratio <= 2.2 else 1.0 if ratio >= 1.0 else 0.5
-                                score = (min(w * h, 1600 * 1200) / 100000.0) * landscape_bonus
                                 if best_choice is None or score > best_choice[0]:
-                                    best_choice = (score, jpg, w >= 900 and 1.25 <= ratio <= 2.2)
+                                    best_choice = (score, jpg, is_hd_pano or (w >= 900 and 1.25 <= ratio <= 2.4))
                                 break
                             except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError):
                                 continue

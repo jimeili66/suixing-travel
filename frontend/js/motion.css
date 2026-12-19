@@ -105,12 +105,35 @@ body[data-page="trips"] #tripsPagePanel {
               border-color 0.22s ease;
 }
 
-.home-dest-btn:hover,
 .home-trip-tile:hover,
-.sx-list article:hover,
-.home-tools-grid button:hover {
+.sx-list article:hover {
   transform: translateY(-3px);
   box-shadow: 0 12px 26px -12px rgba(18, 66, 138, 0.26);
+}
+
+.home-dest-btn:hover {
+  transform: translateY(-3px);
+  box-shadow: none;
+}
+
+.home-tools-grid button:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+.home-tools-grid .home-tool-icon {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.24s ease;
+}
+
+.home-tools-grid button:hover .home-tool-icon {
+  transform: translateY(-3px) scale(1.06);
+  box-shadow: 0 8px 18px -6px rgba(18, 66, 138, 0.24);
+}
+
+.home-dest-btn:focus:not(:focus-visible),
+.home-tools-grid button:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .integration-timeline .row:hover {
@@ -122,10 +145,15 @@ body[data-page="trips"] #tripsPagePanel {
 .home-trip-tile img,
 .sx-list article img,
 .integration-timeline .row .place-photo-frame img {
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.3s ease;
 }
 
-.home-dest-btn:hover img,
+.home-dest-btn:hover img {
+  transform: scale(1.045);
+  box-shadow: 0 12px 24px -12px rgba(18, 66, 138, 0.34);
+}
+
 .home-trip-tile:hover img,
 .sx-list article:hover img,
 .integration-timeline .row:hover .place-photo-frame img {

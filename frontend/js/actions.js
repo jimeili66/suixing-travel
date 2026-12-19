@@ -134,11 +134,19 @@ async function generateAllEmptyDays(){
   const batch=activeBatch={tripId,accountId};
   const current=()=>activeBatch===batch && state.user?.id===accountId && state.trip?.id===tripId && !state.timePreview;
   const failures=[];
+  const versionRetries=new Map();
   async function worker(){
     while(current() && queue.length){
       const {date}=queue.shift();
       if(!state.trip.days.some(d=>d.date===date&&!d.stops.length) || timelineController.isPending(tripId,date))continue;
+      const beforeVersion=state.trip?.version;
       const ok=await timelineController.run({targetContext:{...guideContext(),date}});
+      if(!ok && current() && state.trip?.version!==beforeVersion &&
+         state.trip.days.some(d=>d.date===date&&!d.stops.length) && (versionRetries.get(date) || 0)<2){
+        versionRetries.set(date,(versionRetries.get(date) || 0)+1);
+        queue.unshift({date});
+        continue;
+      }
       if(!ok)failures.push(date.slice(5));
     }
   }

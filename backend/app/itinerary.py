@@ -253,13 +253,16 @@ def generate_itinerary(trip, day_date, conditions, transport=None, travel_times=
             '核心经典地标与历史老城片区',
             '博物馆、园林、文化街区或城市公园片区（避开第1天核心地标）',
             '滨水风光、山景生态或本地特色美食街区（避开前两天已游片区）',
+            '现代艺术场馆、文创园与特色市集片区（避开前三天已游片区）',
+            '近郊自然风景区、古镇或慢节奏茶馆漫步片区（避开前面已游片区）',
         ]
         day_focus = focus_pool[(day_index - 1) % len(focus_pool)]
         context['dayTheme'] = day_focus
     if popular_pois:
         fresh_pois = [p for p in popular_pois if p['name'].casefold() not in avoid_seen]
-        if total_days > 1 and len(fresh_pois) >= 4:
-            shift = ((day_index - 1) * 4) % len(fresh_pois)
+        if total_days > 1 and len(fresh_pois) >= 3:
+            step = max(2, len(fresh_pois) // min(total_days, 5))
+            shift = ((day_index - 1) * step) % len(fresh_pois)
             fresh_pois = fresh_pois[shift:] + fresh_pois[:shift]
         chosen_pois = (fresh_pois + [p for p in popular_pois if p not in fresh_pois])[:8]
         context['popularSpots'] = [{'name': p['name'], 'address': p['address'], **({'rating': p['rating']} if p['rating'] else {})} for p in chosen_pois]

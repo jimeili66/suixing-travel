@@ -109,7 +109,8 @@ def capability():
 
 def plain_text(value):
     # Clock times belong to the server-rendered facts, never model-authored prose.
-    clock = (r'\d{1,2}[:：]\d{2}|\d{1,2}\s*(?:点|时)(?!间|长)|'
+    clock = (r'(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?!\d)|'
+             r'(?<!\d)(?:[01]?\d|2[0-3])\s*(?:点|时)(?!间|长|光|尚|代|期|候|段|节|令|区|速|效|机|势|刻)|'
              r'(?:凌晨|上午|中午|下午|晚上|晚间|早上|早晨)\s*[零〇一二三四五六七八九十两]{1,3}点|'
              r'[零〇一二三四五六七八九十两]{1,3}点(?:整|半|前|后|左右|出发|入场|到达|[零〇一二三四五六七八九十两]{1,3}分)')
     if not isinstance(value, str) or not value.strip() or re.search(r'<\s*/?\s*[a-zA-Z][^>]*>|' + clock, value):

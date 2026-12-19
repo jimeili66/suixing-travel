@@ -166,9 +166,10 @@ async function generateAllEmptyDays(){
       renderDayStrip();
     }
   }
-  notify(`正在同时规划全部 ${queue.length} 天行程（双通道并发），完成后可一键保存全部天数…`);
+  const concurrency=Math.min(queue.length,5);
+  notify(`正在一口气同时规划全部 ${queue.length} 天行程，完成后可一键保存全部天数…`);
   try{
-    await Promise.all([worker(),worker()]);
+    await Promise.all(Array.from({length:concurrency},()=>worker()));
     if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
     else if(current()){
       const readyCount=timelineController.getReadyProposals(tripId).length;

@@ -1,5 +1,5 @@
 import {addPackingItem} from './packing-items.js';
-import {ideas,routeDays,dashboardIcon as icon,forecastHTML,destinationButtons,buildHomeTrip} from './home-dashboard.js?v=routes-1';
+import {ideas,routeDays,dashboardIcon as icon,forecastHTML,destinationButtons,buildHomeTrip,heroSlides} from './home-dashboard.js?v=hero-carousel-1';
 import {escapeHTML as esc} from './render.js?v=travel-dashboard-1';
 import {api,applyImportedGuide} from './api.js?v=6';
 
@@ -122,7 +122,7 @@ export function mountExplore(root,{state,dialog,closeDialog,pending,authDialog,n
     paint(loadPackingStore(trip.id));
   }
   function explore(action){
-    if(action==='more'){batch=1-batch;root.querySelector('.home-dest-grid').innerHTML=destinationButtons(batch);}
+    if(action==='more'){batch=(batch+1)%4;root.querySelector('.home-dest-grid').innerHTML=destinationButtons(batch);}
     if(action==='retry')forecast(true);
     if(action==='pack')openHomeTool('packing');
     if(action==='ideas'||action==='routes'||action==='food'||action==='saved')show(action==='ideas'?'routes':action);
@@ -138,6 +138,64 @@ export function mountExplore(root,{state,dialog,closeDialog,pending,authDialog,n
         el.querySelectorAll('[data-stop-index]').forEach(btn=>btn.onclick=()=>nearbyFoodDialog(stops[btn.dataset.stopIndex].id));
       });
     }
+  }
+  // Random crossfade hero city carousel (auto-rotates every 6s, click badge to pick city)
+  const heroEl=root.querySelector('.home-hero');
+  if(heroEl && heroSlides.length>1){
+    const layerA=heroEl.querySelector('[data-hero-layer="a"]');
+    const layerB=heroEl.querySelector('[data-hero-layer="b"]');
+    const cityBtn=heroEl.querySelector('.home-hero-city-btn');
+    const cityTxt=heroEl.querySelector('[data-hero-city]');
+    const placeTxt=heroEl.querySelector('[data-hero-place]');
+    const nextBtn=heroEl.querySelector('[data-hero-next]');
+    let showingA=true;
+    let currentCity=heroEl.dataset.heroCityCurrent || '';
+    let deck=[];
+    const nextSlide=()=>{
+      if(!deck.length){
+        deck=[...heroSlides].sort(()=>Math.random()-0.5);
+        if(deck[0]?.city===currentCity && deck.length>1)deck.push(deck.shift());
+      }
+      return deck.shift();
+    };
+    const showSlide=slide=>{
+      if(!slide || !heroEl.isConnected || !layerA || !layerB)return;
+      currentCity=slide.city;
+      const incoming=showingA?layerB:layerA;
+      const outgoing=showingA?layerA:layerB;
+      const src=`/js/place-media/${slide.file}.jpg`;
+      const apply=()=>{
+        if(!heroEl.isConnected)return;
+        incoming.src=src;
+        incoming.classList.add('is-active');
+        incoming.classList.remove('is-standby');
+        outgoing.classList.remove('is-active');
+        outgoing.classList.add('is-standby');
+        showingA=!showingA;
+        if(cityBtn)cityBtn.dataset.homeCity=slide.city;
+        if(cityTxt)cityTxt.textContent=slide.city;
+        if(placeTxt)placeTxt.textContent=slide.place;
+      };
+      const pre=new Image();
+      pre.onload=apply;
+      pre.onerror=apply;
+      pre.src=src;
+    };
+    let heroTimer=setInterval(()=>{
+      if(!heroEl.isConnected){clearInterval(heroTimer);return;}
+      if(document.hidden || document.body.dataset.page!=='home')return;
+      showSlide(nextSlide());
+    },6000);
+    nextBtn?.addEventListener('click',ev=>{
+      ev.stopPropagation();
+      clearInterval(heroTimer);
+      showSlide(nextSlide());
+      heroTimer=setInterval(()=>{
+        if(!heroEl.isConnected){clearInterval(heroTimer);return;}
+        if(document.hidden || document.body.dataset.page!=='home')return;
+        showSlide(nextSlide());
+      },6000);
+    });
   }
   root.onclick=event=>{
     const d=event.target.closest('button')?.dataset;if(!d)return;

@@ -123,27 +123,46 @@ export function renderShell(user, capabilities) {
   document.body.dataset.ready = 'true';
 }
 
-export function dayStripHTML(days = [], activeDate = null, {tripId = null, getDayAiStatus = null, showGenerateAll = false} = {}) {
+export function dayStripHTML(days = [], activeDate = null, {tripId = null, getDayAiStatus = null, showGenerateAll = false, readyProposalCount = 0} = {}) {
   const list = days || [];
+  let doneCount = 0;
+  let anyGenerating = false;
+  let anyQueued = false;
   const pills = list.map((day, index) => {
     const active = day.date === activeDate;
     const shortDate = String(day.date || '').slice(5);
     const aiStatus = tripId && getDayAiStatus ? getDayAiStatus(tripId, day.date) : null;
+    const hasStops = Boolean(day.stops && day.stops.length);
+    if (hasStops || aiStatus === 'ready') doneCount += 1;
+    if (aiStatus === 'generating') anyGenerating = true;
+    if (aiStatus === 'queued') anyQueued = true;
     const classes = ['day-pill'];
     if (active) classes.push('is-active');
     if (aiStatus === 'generating') classes.push('is-generating');
+    else if (aiStatus === 'queued') classes.push('is-queued');
     else if (aiStatus === 'ready') classes.push('has-proposal');
-    return `<button type="button" class="${classes.join(' ')}" data-action="switch-day" data-date="${escapeHTML(day.date)}"${active ? ' aria-current="date"' : ''}>Day ${index + 1}${shortDate ? ` · ${escapeHTML(shortDate)}` : ''}</button>`;
+    const tag = aiStatus === 'generating'
+      ? '<span class="day-pill-state">规划中</span>'
+      : aiStatus === 'queued'
+        ? '<span class="day-pill-state">排队中</span>'
+        : aiStatus === 'ready'
+          ? '<span class="day-pill-state">已生成</span>'
+          : '';
+    return `<button type="button" class="${classes.join(' ')}" data-action="switch-day" data-date="${escapeHTML(day.date)}"${active ? ' aria-current="date"' : ''}>Day ${index + 1}${shortDate ? ` · ${escapeHTML(shortDate)}` : ''}${tag}</button>`;
   }).join('');
   const emptyCount = list.filter(day => !(day.stops && day.stops.length)).length;
-  const anyGenerating = Boolean(tripId && getDayAiStatus && list.some(day => getDayAiStatus(tripId, day.date) === 'generating'));
+  const busyAll = anyGenerating || anyQueued;
   const editBtn = list.length
     ? `<button type="button" class="day-pill day-edit-date-btn" data-action="edit-date-range" title="修改行程起止日期">修改日期</button>`
     : '';
-  const batchBtn = (showGenerateAll && list.length >= 2 && emptyCount >= 1)
-    ? `<button type="button" class="btn-generate-all" title="只为还没有安排的日期生成 AI 攻略，保留已有行程" data-action="ai-generate-all"${anyGenerating ? ' aria-busy="true"' : ''}>一键规划剩余行程</button>`
+  const saveAllBtn = (showGenerateAll && readyProposalCount >= 2 && !busyAll)
+    ? `<button type="button" class="btn-save-all-days" title="将已生成的多天 AI 路线一次性保存到正式行程" data-action="ai-save-all">一键保存全部 ${readyProposalCount} 天</button>`
     : '';
-  return pills + editBtn + batchBtn;
+  const batchLabel = busyAll ? `规划中 (${doneCount}/${list.length})…` : '一键规划剩余行程';
+  const batchBtn = (showGenerateAll && list.length >= 2 && emptyCount >= 1)
+    ? `<button type="button" class="btn-generate-all" title="只为还没有安排的日期生成 AI 攻略，保留已有行程" data-action="ai-generate-all"${busyAll ? ' aria-busy="true"' : ''}>${batchLabel}</button>`
+    : '';
+  return pills + editBtn + saveAllBtn + batchBtn;
 }
 
 export function amapExternalNavURL(stop, city = '') {
@@ -186,7 +205,7 @@ export function renderEmpty(message) {
   $('.sec-tools').innerHTML = button('新建行程','create-trip');
 }
 
-export function renderDashboard(dashboard, user, tripDays = null, {getDayAiStatus = null} = {}) {
+export function renderDashboard(dashboard, user, tripDays = null, {getDayAiStatus = null, readyProposalCount = 0} = {}) {
   dashboard=scheduleAt(dashboard);
   const {trip,day,summary:s,current,next,stops,legs} = dashboard;
   const demo = trip.dataMode === 'DEMO';
@@ -207,7 +226,7 @@ export function renderDashboard(dashboard, user, tripDays = null, {getDayAiStatu
   const dayStrip=$('#dayStrip');
   if(dayStrip){
     const days=Array.isArray(tripDays) && tripDays.length?tripDays:(trip.days || []);
-    dayStrip.innerHTML=dayStripHTML(days,day.date,{tripId:trip.id,getDayAiStatus,showGenerateAll:!temporal});
+    dayStrip.innerHTML=dayStripHTML(days,day.date,{tripId:trip.id,getDayAiStatus,showGenerateAll:!temporal,readyProposalCount});
     dayStrip.hidden=!days.length;
   }
   const liveButton=document.querySelector('[data-action="time-live"]');if(liveButton)liveButton.hidden=!temporal;

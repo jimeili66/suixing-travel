@@ -8,7 +8,7 @@ import {buildStopChanges,planningPreferenceChanges,acknowledgedPlanWarnings,summ
 import {mountTripMap} from './maps.js?v=inline-map-20261116';
 import {createInlineMap} from './inline-map.js?v=expired-stops-1';
 import {createGuideStore,guideKey,mountAIGuide,renderGuideWeather} from './ai-guide.js?v=ai-wait-1';
-import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=timeout-fix-1';
+import {createAITimeline,timelineResultHTML,timelineStatusHTML,itineraryToText,proposalTimeExpired} from './ai-timeline.js?v=multi-day-ui-1';
 import {createWeatherSearch} from './weather-search.js';
 import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-20261118';
 import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
@@ -17,7 +17,7 @@ import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js
 import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=parallel-photos-1';
 import {expandPlacePhoto} from './place-detail-motion.js?v=place-expand-1';
 import {mountCoverGallery} from './cover-gallery.js?v=place-area-photo-2';
-import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML,dayStripHTML} from './render.js?v=recovery1';
+import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML,dayStripHTML} from './render.js?v=multi-day-ui-1';
 import {addPackingItem} from './packing-items.js';
 import {mountExplore} from './home-explore.js?v=routes-2';
 import {startHomePlan} from './home-plan.js?v=1';
@@ -52,12 +52,19 @@ mountPlacePhotoLookup({request:api,context:()=>state.user && state.trip && !stat
     }
     coverGallery.addPhoto(photo,context,id);
   }});
+function getCombinedDayAiStatus(tripId,date){
+  const status=timelineController.getDayAiStatus(tripId,date);
+  if(status)return status;
+  if(activeBatch?.tripId===tripId && activeBatch.queued?.has(date))return 'queued';
+  return null;
+}
 function renderDayStrip(){
   const dayStrip=$('#dayStrip');
   if(!dayStrip || !state.trip)return;
   const days=state.trip.days || [];
   const temporal=state.timePreview?.dashboard?.preview?.mode==='TIME_PREVIEW';
-  dayStrip.innerHTML=dayStripHTML(days,state.date,{tripId:state.trip.id,getDayAiStatus:(tripId,date)=>timelineController.getDayAiStatus(tripId,date),showGenerateAll:!temporal});
+  const readyProposalCount=owner() && !temporal?timelineController.getReadyProposals(state.trip.id).length:0;
+  dayStrip.innerHTML=dayStripHTML(days,state.date,{tripId:state.trip.id,getDayAiStatus:getCombinedDayAiStatus,showGenerateAll:!temporal,readyProposalCount});
   dayStrip.hidden=!days.length;
 }
 const rainRequests=new WeakMap();
@@ -79,7 +86,7 @@ async function loadRain(dashboard){
     renderGuideWeather(document,weatherAnnotation(timelineController.getResult() || guideStore.get()));
   }catch{rainRequests.delete(dashboard);}
 }
-function renderDay(dashboard){void loadRain(dashboard);renderDashboard(dashboard,state.user,state.trip?.days,{getDayAiStatus:(tripId,date)=>timelineController.getDayAiStatus(tripId,date)});coverGallery.update(dashboard,state.user?.id);}
+function renderDay(dashboard){void loadRain(dashboard);const readyProposalCount=owner() && !state.timePreview && state.trip?timelineController.getReadyProposals(state.trip.id).length:0;renderDashboard(dashboard,state.user,state.trip?.days,{getDayAiStatus:getCombinedDayAiStatus,readyProposalCount});coverGallery.update(dashboard,state.user?.id);}
 const guideStore=createGuideStore();let guideDialogActive=false;
 let introductionDialogActive=false;
 const guideContext=()=>state.user && state.trip && state.date?{accountId:state.user.id,tripId:state.trip.id,date:state.date,version:state.trip.version,loadEpoch:state.loadId}:null;
@@ -131,31 +138,70 @@ async function generateAllEmptyDays(){
   const queue=state.trip.days.filter(day=>!day.stops.length &&
     timelineController.getDayAiStatus(tripId,day.date)!=='ready' && !timelineController.isPending(tripId,day.date));
   if(!queue.length)return notify('没有待规划的日期，请查看已生成的方案或等待当前任务完成。');
-  const batch=activeBatch={tripId,accountId};
+  const queued=new Set(queue.map(d=>d.date));
+  const batch=activeBatch={tripId,accountId,queued};
   const current=()=>activeBatch===batch && state.user?.id===accountId && state.trip?.id===tripId && !state.timePreview;
   const failures=[];
   const versionRetries=new Map();
+  renderDayStrip();
   async function worker(){
     while(current() && queue.length){
       const {date}=queue.shift();
-      if(!state.trip.days.some(d=>d.date===date&&!d.stops.length) || timelineController.isPending(tripId,date))continue;
+      queued.delete(date);
+      if(!state.trip.days.some(d=>d.date===date&&!d.stops.length) || timelineController.isPending(tripId,date)){
+        renderDayStrip();
+        continue;
+      }
       const beforeVersion=state.trip?.version;
       const ok=await timelineController.run({targetContext:{...guideContext(),date}});
       if(!ok && current() && state.trip?.version!==beforeVersion &&
          state.trip.days.some(d=>d.date===date&&!d.stops.length) && (versionRetries.get(date) || 0)<2){
         versionRetries.set(date,(versionRetries.get(date) || 0)+1);
+        queued.add(date);
         queue.unshift({date});
+        renderDayStrip();
         continue;
       }
       if(!ok)failures.push(date.slice(5));
+      renderDayStrip();
     }
   }
-  notify(`正在为剩余 ${queue.length} 天依次规划，已生成的天数可直接点击上方日期切换查看与保存…`);
+  notify(`正在同时规划全部 ${queue.length} 天行程（双通道并发），完成后可一键保存全部天数…`);
   try{
-    await worker();
+    await Promise.all([worker(),worker()]);
     if(current()&&failures.length)notify('请检查以下日期的规划结果：'+failures.join('、'));
-    else if(current())notify('全部天数已规划完成，请点击上方各日期标签查看并保存。');
-  }finally{if(activeBatch===batch)activeBatch=null;}
+    else if(current()){
+      const readyCount=timelineController.getReadyProposals(tripId).length;
+      notify(readyCount>=2?`全部天数已规划完成，可点击顶部“一键保存全部 ${readyCount} 天”！`:'全部天数已规划完成，请点击上方各日期标签查看并保存。');
+    }
+  }finally{
+    if(activeBatch===batch)activeBatch=null;
+    renderDayStrip();
+  }
+}
+async function saveAllReadyProposals(){
+  if(!requireTrip() || !owner())return;
+  if(state.timePreview)return notify('请先返回实时，再保存正式行程。');
+  const tripId=state.trip.id;
+  const proposals=timelineController.getReadyProposals(tripId);
+  if(!proposals.length)return notify('当前没有待保存的多天 AI 方案。');
+  let savedCount=0;
+  let version=state.trip.version;
+  notify(`正在保存全部 ${proposals.length} 天行程…`);
+  for(const item of proposals){
+    try{
+      const res=await api(`/trips/${enc(tripId)}/days/${enc(item.date)}/ai-itinerary/${enc(item.proposalId)}/apply`,{method:'POST',body:{expectedVersion:version}});
+      version=res?.trip?.version ?? (version+1);
+      savedCount+=1;
+    }catch(error){
+      showError(error);
+      break;
+    }
+  }
+  if(savedCount>0){
+    await loadTrip(tripId,state.date);
+    notify(`已保存全部 ${savedCount} 天行程到正式日程！`);
+  }
 }
 function returnOriginalTimeline(){
   timelineController.invalidate();
@@ -416,7 +462,13 @@ async function loadTrip(id,date) {
   renderDay(dashboard);
   updateScheduleWindow();
   loadInlineMap(dashboard);
-  state.timelineRestore=timelineController.restore();
+  state.timelineRestore=timelineController.restore().then(restored=>{
+    if(!restored && state.trip?.id===trip.id && state.date===chosenDate &&
+       activeBatch?.tripId===trip.id && activeBatch.queued?.has(chosenDate) && !timelineController.isPending(trip.id,chosenDate)){
+      renderAITimelineState({status:'LOADING',message:'正在多日批量规划中，即将轮到这一天…',hint:'其余天数正在并发生成，马上就开始规划这一天。',elapsedSeconds:0,maxWaitSeconds:80,percent:15,elapsedText:'排队中'});
+    }
+    return restored;
+  });
   renderGuideWeather(document,weatherAnnotation(guideStore.get()));
   $('#simResult').textContent='尚未预览调整。预览不会修改正式行程。';
   renderAssistantThread();
@@ -979,7 +1031,7 @@ const actions={
   'hero-image-refresh':()=>{coverGallery.showCity();return heroImage.refresh();},'hero-image-restore':()=>{coverGallery.showCity();heroImage.restore();},
   auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),'edit-date-range':()=>requireTrip() && editDateRangeDialog(),'switch-day':(_,el)=>{if(!requireTrip())return;const targetDate=el?.dataset?.date;if(!targetDate || targetDate===state.date)return;return loadTrip(state.trip.id,targetDate);},revisions:()=>requireTrip() && revisionsDialog(),'assistant-clear':()=>{if(state.trip && state.date){assistantStore.clear(state.trip.id,state.date);renderAssistantThread();$('#simResult').textContent='对话已清空。';}},preferences:()=>preferencesDialog(),
   refresh:()=>requireTrip() && refresh(),'weather-search':()=>requireTrip() && weatherSearch.run(),'refresh-routes':()=>refreshRoutesDialog(),'add-stop':()=>stopDialog(),'edit-stop':id=>stopDialog(id),complete:id=>progressDialog('complete',id),start:id=>progressDialog('start',id),skip:id=>progressDialog('skip',id),
-  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>requireValidTime() && timelineController.run(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>requireValidTime() && timelineController.refresh(),'ai-itinerary-regenerate':()=>requireValidTime() && timelineController.run({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
+  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>requireValidTime() && timelineController.run(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-save-all':()=>saveAllReadyProposals(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>requireValidTime() && timelineController.refresh(),'ai-itinerary-regenerate':()=>requireValidTime() && timelineController.run({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
   report:()=>{setActivePage('assistant');$('#customInput')?.focus();},
   scenario:(_,el)=>{if(!requireTrip())return;document.querySelectorAll('.scene').forEach(btn=>btn.classList.toggle('active',btn===el));const scenario=el.dataset.scenario;const target= scenario==='QUEUE'?(state.dashboard.next || state.dashboard.current):state.dashboard.current;return simulate(scenario,scenario==='RAIN'?{}:{minutes:scenario==='DELAY'?30:scenario==='QUEUE'?45:25,...(target?{targetStopId:target.id}:{})});},
 };
@@ -1075,21 +1127,27 @@ async function openHomeTool(tool){
 function enterHomePlan(id){
   if(state.trip?.id!==id || state.tripLoading || !state.user)return;
   const epoch=state.loadId;
-  const totalDays=state.trip.days?.length || 1;
+  const emptyDays=(state.trip.days || []).filter(d=>!d.stops?.length);
   setActivePage('today');
-  if(totalDays>1 && !state.trip.days.find(d=>d.date===state.date)?.stops?.length){
-    notify(`共 ${totalDays} 天行程，正在规划第 1 天，完成后将自动继续规划其余 ${totalDays-1} 天…`);
+  if(emptyDays.length>=2 && state.trip.status!=='ARCHIVED' && state.trip.dataMode!=='DEMO' &&
+     ['OWNER','EDITOR'].includes(state.trip.role || 'OWNER')){
+    void Promise.resolve(state.timelineRestore).then(restored=>{
+      if(state.loadId!==epoch || state.trip?.id!==id || state.timePreview || document.body.dataset.page!=='today')return;
+      if(restored || timelineController.isPending() || timelineController.getResult()){
+        $('.integration-timeline')?.scrollIntoView({block:'nearest'});
+        return;
+      }
+      if(!requireValidTime())return;
+      $('.integration-timeline')?.scrollIntoView({block:'nearest'});
+      return generateAllEmptyDays();
+    }).catch(error=>showError(error));
+    return;
   }
   void startHomePlan({
     trip:state.trip,date:state.date,restore:state.timelineRestore,timeline:timelineController,
     current:()=>state.loadId===epoch && state.trip?.id===id && !state.timePreview && document.body.dataset.page==='today',
     validTime:requireValidTime,
     reveal:()=>$('.integration-timeline')?.scrollIntoView({block:'nearest'}),
-  }).then(started=>{
-    if(!started || state.trip?.id!==id || state.timePreview)return;
-    const moreEmpty=state.trip.days.filter(d=>!d.stops.length &&
-      timelineController.getDayAiStatus(id,d.date)!=='ready' && !timelineController.isPending(id,d.date));
-    if(moreEmpty.length)return generateAllEmptyDays();
   }).catch(error=>showError(error));
 }
 

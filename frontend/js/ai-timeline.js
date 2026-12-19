@@ -1,4 +1,4 @@
-import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=recovery1';
+import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=multi-day-ui-1';
 import {guideToText,stripExpiredWeather} from './ai-guide.js?v=recovery1';
 
 export const MAX_AI_WAIT_SECONDS=80;
@@ -168,12 +168,26 @@ export function createAITimeline({getContext,request,onChange,onWeather,onSaved,
     if(clearCache)slots.clear();
   }
 
+  function getReadyProposals(tripId){
+    if(!tripId)return [];
+    const ctx=getContext();
+    const out=[];
+    for(const slot of slots.values()){
+      if(slot.tripId!==tripId || !slot.result?.isProposal || !slot.result.proposalId)continue;
+      if(ctx && (slot.accountId!==ctx.accountId || slot.version!==ctx.version))continue;
+      if(slot.result.tripId!==tripId || (ctx && slot.result.baseVersion!==ctx.version))continue;
+      if(proposalTimeExpired(slot.result))continue;
+      out.push({date:slot.date,proposalId:slot.result.proposalId});
+    }
+    return out.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  }
   return {
     isPending(tripId=null,date=null){
       if(tripId && date)return Boolean(slots.get(`${tripId}:${date}`)?.active);
       return Boolean(currentSlot()?.active);
     },
     getDayAiStatus,
+    getReadyProposals,
     getResult(){
       const ctx=getContext();
       if(!ctx)return null;

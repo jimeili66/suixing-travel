@@ -86,6 +86,9 @@ export function mountPlacePhotoLookup({request,context,root=document,onPhoto}){
       return false;
     }
     img.hidden=false;empty.hidden=true;
+    if(node.classList?.contains('place-photo-detail')){
+      node.style?.setProperty('--detail-backdrop',`url("${String(img.currentSrc || img.src || '').replace(/"/g,'\\"')}")`);
+    }
     node.append(credit);
     loadedPhotos.set(img,photo);
     onPhoto?.(photo,ctx,id);

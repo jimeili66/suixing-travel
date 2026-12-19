@@ -14,7 +14,7 @@ import {createTravelTimes,needsTravelTimes} from './travel-times.js?v=audit-2026
 import {createHeroImage,renderHeroImage,heroDestination} from './hero-image.js?v=ios26-hero-1';
 import {mountPlaceIntroduction} from './place-introduction.js?v=route-links-1';
 import {photoForPlace,placeSearchLinks,canFindPlacePhoto} from './place-media.js?v=place-area-photo-2';
-import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=parallel-photos-1';
+import {mountPlacePhotoLookup,loadedPlacePhoto} from './place-photo-lookup.js?v=detail-hd-1';
 import {expandPlacePhoto} from './place-detail-motion.js?v=place-expand-1';
 import {mountCoverGallery} from './cover-gallery.js?v=place-area-photo-2';
 import {$,escapeHTML as e,time,distance,planningWarnings,planningWarningMessage,button,notify,errorMessage,renderShell,renderEmpty,renderDashboard,renderScheduleProgress,renderConditions,statusName,timelineCardsHTML,hasWeatherData,renderTravelTimes,placePhotoHTML,dayStripHTML} from './render.js?v=multi-day-ui-1';
@@ -890,6 +890,12 @@ function placeDetailsDialog(id,scope='itinerary',trigger){
       ${official?`<section class="place-detail-introduction"><h3>景点介绍</h3><button type="button" class="txt-btn" data-place-load-introduction>查询景点介绍</button><div class="place-introduction" data-place-introduction hidden></div></section>`:''}
     </div>`,element=>{
     element.classList.add('place-detail-dialog');
+    const detailFigure=element.querySelector('.place-photo-detail');
+    if(detailFigure){
+      const fallbackBg=stop.kind==='MEAL'?'/js/place-media/tea-dim-sum.jpg':stop.kind==='REST'?'/js/place-media/longjing-village.jpg':stop.kind==='PERFORMANCE'?'/js/place-media/canton-tower.jpg':'/js/place-media/westlake-mist-bg.jpg';
+      const bgSrc=photo?.src || fallbackBg;
+      detailFigure.style.setProperty('--detail-backdrop',`url("${bgSrc.replace(/"/g,'\\"')}")`);
+    }
     element.querySelector('#dialogTitle').remove();
     element.querySelector('[data-place-title]').id='dialogTitle';
     element.scrollTop=0;

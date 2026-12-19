@@ -511,7 +511,7 @@ class PlacePhotos:
                         if not img_url.startswith('https://'):
                             continue
                         if 'bkimg.cdn.bcebos.com/' in img_url:
-                            img_url = img_url.split('?', 1)[0] + '?x-bce-process=image/resize,w_960,limit_1/format,f_jpg/quality,q_82'
+                            img_url = img_url.split('?', 1)[0] + '?x-bce-process=image/resize,w_1800,limit_1/format,f_jpg/quality,q_92'
                         if cancelled.is_set(): return None
                         img_res = direct.get(img_url)
                         if img_res.status_code != 200:

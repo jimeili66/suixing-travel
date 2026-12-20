@@ -294,16 +294,27 @@ kind只能为ATTRACTION、MEAL、REST、PERFORMANCE、CUSTOM。visitMinutes为15
                     raise httpx.ReadTimeout('Total generation timeout exceeded')
                 keys_to_try = key_candidates(config)
                 response = None
+                last_conn_err = None
                 for key_idx, api_key in enumerate(keys_to_try):
                     budget_left = deadline - time.monotonic()
                     if budget_left <= 0:
                         raise httpx.ReadTimeout('Total generation timeout exceeded')
-                    response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions', headers={'Authorization': 'Bearer ' + api_key},
-                                           json={'model': config['DEEPSEEK_MODEL'], 'messages': messages, 'response_format': {'type': 'json_object'},
-                                                 'thinking': {'type': 'disabled'}, 'max_tokens': 2600, 'stream': False},
-                                           timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
+                    try:
+                        response = client.post(config['DEEPSEEK_BASE_URL']+'/chat/completions', headers={'Authorization': 'Bearer ' + api_key},
+                                               json={'model': config['DEEPSEEK_MODEL'], 'messages': messages, 'response_format': {'type': 'json_object'},
+                                                     'thinking': {'type': 'disabled'}, 'max_tokens': 2600, 'stream': False},
+                                               timeout=httpx.Timeout(budget_left, connect=min(8.0, budget_left)))
+                        last_conn_err = None
+                    except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError) as conn_err:
+                        last_conn_err = conn_err
+                        if key_idx + 1 < len(keys_to_try) and (deadline - time.monotonic()) > 2.0:
+                            time.sleep(0.25)
+                            continue
+                        raise
                     if response.status_code == 200 or key_idx + 1 >= len(keys_to_try) or response.status_code not in (402, 429, 500, 502, 503, 504):
                         break
+                if response is None and last_conn_err is not None:
+                    raise last_conn_err
                 if is_generation_cancelled():
                     raise GenerationCancelled()
                 if time.monotonic() > deadline:

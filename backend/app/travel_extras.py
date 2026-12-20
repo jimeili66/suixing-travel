@@ -40,7 +40,13 @@ def _deepseek_json(messages: list[dict], *, timeout: float = 65.0, max_tokens: i
             resp = None
             for key_idx, api_key in enumerate(keys_to_try):
                 headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
-                resp = client.post(f"{cfg['DEEPSEEK_BASE_URL']}/chat/completions", headers=headers, json=body)
+                try:
+                    resp = client.post(f"{cfg['DEEPSEEK_BASE_URL']}/chat/completions", headers=headers, json=body)
+                except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
+                    if key_idx + 1 < len(keys_to_try):
+                        import time as _t; _t.sleep(0.25)
+                        continue
+                    raise
                 if resp.status_code == 200 or key_idx + 1 >= len(keys_to_try) or resp.status_code not in (402, 429, 500, 502, 503, 504):
                     break
     except httpx.TimeoutException as error:

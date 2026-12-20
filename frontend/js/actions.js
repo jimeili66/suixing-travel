@@ -58,12 +58,15 @@ function getCombinedDayAiStatus(tripId,date){
   if(activeBatch?.tripId===tripId && activeBatch.queued?.has(date))return 'queued';
   return null;
 }
+function isBatchRunningForTrip(tripId=state.trip?.id){
+  return Boolean(activeBatch && tripId && activeBatch.tripId===tripId);
+}
 function renderDayStrip(){
   const dayStrip=$('#dayStrip');
   if(!dayStrip || !state.trip)return;
   const days=state.trip.days || [];
   const temporal=state.timePreview?.dashboard?.preview?.mode==='TIME_PREVIEW';
-  const readyProposalCount=owner() && !temporal?timelineController.getReadyProposals(state.trip.id).length:0;
+  const readyProposalCount=owner() && !temporal && !isBatchRunningForTrip(state.trip.id)?timelineController.getReadyProposals(state.trip.id).length:0;
   dayStrip.innerHTML=dayStripHTML(days,state.date,{tripId:state.trip.id,getDayAiStatus:getCombinedDayAiStatus,showGenerateAll:!temporal,readyProposalCount});
   dayStrip.hidden=!days.length;
 }
@@ -86,7 +89,7 @@ async function loadRain(dashboard){
     renderGuideWeather(document,weatherAnnotation(timelineController.getResult() || guideStore.get()));
   }catch{rainRequests.delete(dashboard);}
 }
-function renderDay(dashboard){void loadRain(dashboard);const readyProposalCount=owner() && !state.timePreview && state.trip?timelineController.getReadyProposals(state.trip.id).length:0;renderDashboard(dashboard,state.user,state.trip?.days,{getDayAiStatus:getCombinedDayAiStatus,readyProposalCount});coverGallery.update(dashboard,state.user?.id);}
+function renderDay(dashboard){void loadRain(dashboard);const readyProposalCount=owner() && !state.timePreview && state.trip && !isBatchRunningForTrip(state.trip.id)?timelineController.getReadyProposals(state.trip.id).length:0;renderDashboard(dashboard,state.user,state.trip?.days,{getDayAiStatus:getCombinedDayAiStatus,readyProposalCount});coverGallery.update(dashboard,state.user?.id);}
 const guideStore=createGuideStore();let guideDialogActive=false;
 let introductionDialogActive=false;
 const guideContext=()=>state.user && state.trip && state.date?{accountId:state.user.id,tripId:state.trip.id,date:state.date,version:state.trip.version,loadEpoch:state.loadId}:null;
@@ -118,8 +121,10 @@ function renderAITimelineState(update){
   const busy=['LOADING','SAVING'].includes(update.status);
   const clockView=scheduleAt(state.dashboard);
   const result=update.result && !update.result.isProposal?{...update.result,stops:clockView.stops,legs:clockView.legs}:update.result;
+  const batchRunning=Boolean(activeBatch && state.trip && activeBatch.tripId===state.trip.id);
   body.setAttribute('aria-busy',String(busy));
-  body.innerHTML=timelineStatusHTML(update)+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner(),pending:busy}):busy?'':clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
+  const batchBanner=batchRunning && result?.isProposal?'<p class="ai-batch-wait-banner" role="status">其余日期仍在同步规划中，全部完成后将自动保存全部天数，请稍候片刻（无需手动点击保存）。</p>':'';
+  body.innerHTML=timelineStatusHTML(update)+batchBanner+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner() && !batchRunning,pending:busy || batchRunning}):busy?'':clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
   document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{button.disabled=busy;button.textContent=busy?'正在生成攻略…':'AI攻略';});
   renderGuideWeather(document,weatherAnnotation(update.result || guideStore.get()));
   if(update.status==='LOADING' && (focusInFlow || document.activeElement===document.body)){
@@ -181,6 +186,7 @@ async function generateAllEmptyDays(){
   }finally{
     if(activeBatch===batch)activeBatch=null;
     renderDayStrip();
+    if(state.trip?.id===tripId && timelineController.getResult()?.isProposal)timelineController.restore();
   }
 }
 async function autoSaveCurrentProposal(){
@@ -199,6 +205,7 @@ async function saveAllReadyProposals({auto=false,failedDates=[]}={}){
   if(!requireTrip() || !owner())return;
   if(state.timePreview)return auto?undefined:notify('请先返回实时，再保存正式行程。');
   const tripId=state.trip.id;
+  if(!auto && isBatchRunningForTrip(tripId))return notify('其余日期正在同步规划中，完成后将自动保存全部天数，请稍候。');
   const proposals=timelineController.getReadyProposals(tripId);
   if(!proposals.length)return auto?undefined:notify('当前没有待保存的多天 AI 方案。');
   let savedCount=0;

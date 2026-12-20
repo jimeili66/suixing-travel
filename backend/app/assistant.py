@@ -256,19 +256,25 @@ def ask_assistant(
             keys_to_try = deepseek.key_candidates(config)
             response = None
             for key_idx, api_key in enumerate(keys_to_try):
-                response = client.post(
-                    config['DEEPSEEK_BASE_URL'] + '/chat/completions',
-                    headers={'Authorization': 'Bearer ' + api_key},
-                    json={
-                        'model': config['DEEPSEEK_MODEL'],
-                        'messages': messages,
-                        'response_format': {'type': 'json_object'},
-                        'thinking': {'type': 'disabled'},
-                        'max_tokens': 2400,
-                        'stream': False,
-                    },
-                    timeout=httpx.Timeout(65.0, connect=10.0),
-                )
+                try:
+                    response = client.post(
+                        config['DEEPSEEK_BASE_URL'] + '/chat/completions',
+                        headers={'Authorization': 'Bearer ' + api_key},
+                        json={
+                            'model': config['DEEPSEEK_MODEL'],
+                            'messages': messages,
+                            'response_format': {'type': 'json_object'},
+                            'thinking': {'type': 'disabled'},
+                            'max_tokens': 2400,
+                            'stream': False,
+                        },
+                        timeout=httpx.Timeout(65.0, connect=10.0),
+                    )
+                except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
+                    if key_idx + 1 < len(keys_to_try):
+                        import time as _t; _t.sleep(0.25)
+                        continue
+                    raise
                 if response.status_code == 200 or key_idx + 1 >= len(keys_to_try) or response.status_code not in (402, 429, 500, 502, 503, 504):
                     break
     except httpx.TimeoutException as error:

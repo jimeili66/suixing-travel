@@ -223,3 +223,41 @@ def test_grounding_fallback_recovers_when_gateway_lacks_web_search_and_remembers
     # Generic placeholder skips LLM entirely and returns NOT_FOUND
     generic=service.search('杭州','龙井村特色茶餐','MEAL')
     assert generic['status']=='NOT_FOUND' and len(llm_calls)==3
+
+
+def test_grounded_search_fails_over_keys_on_connect_error(tmp_path,monkeypatch):
+    monkeypatch.setenv('DEEPSEEK_API_KEY','k1')
+    monkeypatch.setenv('DEEPSEEK_API_KEYS','k2,k3')
+    monkeypatch.setenv('DEEPSEEK_BASE_URL','https://relay.example/v1')
+    monkeypatch.setenv('DEEPSEEK_MODEL','deepseek-test')
+    monkeypatch.delenv('DEEPSEEK_WEB_API_KEY',raising=False)
+    monkeypatch.delenv('DEEPSEEK_WEB_BASE_URL',raising=False)
+    monkeypatch.setenv('AMAP_WEBSERVICE_KEY','amap-test-key')
+    baike_url='https://baike.baidu.com/item/%E4%B8%AD%E5%9B%BD%E4%B8%9D%E7%BB%B8%E5%8D%9A%E7%89%A9%E9%A6%86'
+    seen_auth=[]
+
+    def llm_respond(request):
+        seen_auth.append(request.headers['authorization'])
+        if len(seen_auth)==1:
+            raise httpx.ConnectError('SSL EOF',request=request)
+        if len(seen_auth)==2:
+            return httpx.Response(502,json={'error':'bad gateway'})
+        payload=json.loads(request.content)
+        context=json.loads(payload['messages'][1]['content'])
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{
+            'content':json.dumps(answer(placeName=context['placeName'],sourceUrls=[s['url'] for s in context['sources']]),ensure_ascii=False)}}]})
+
+    def grounding_respond(request):
+        if 'BaikeLemmaCardApi' in str(request.url):
+            return httpx.Response(200,json={'title':'中国丝绸博物馆','url':baike_url,
+                'abstract':'中国丝绸博物馆位于浙江省杭州市西湖区。','card':[{'name':'地理位置','value':['浙江省杭州市']}]})
+        return httpx.Response(200,json={'status':'1','pois':[]})
+
+    service=introduction.PlaceIntroductionSearch(
+        tmp_path,
+        transport=httpx.MockTransport(llm_respond),
+        grounding_transport=httpx.MockTransport(grounding_respond),
+    )
+    res=service._search_grounded('杭州','中国丝绸博物馆','ATTRACTION',introduction.settings(web=True))
+    assert res['status']=='AVAILABLE'
+    assert len(seen_auth)==3 and len(set(seen_auth))==3

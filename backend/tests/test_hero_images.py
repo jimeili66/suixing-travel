@@ -368,3 +368,23 @@ def test_landmark_policy_ignores_old_generic_city_cache(tmp_path):
         'fetchedAt':datetime.now(timezone.utc).isoformat()}),encoding='utf-8')
     service=HeroImageSearch(tmp_path)
     assert service.cached('广州','广州')['status']=='NOT_SEARCHED'
+
+
+def test_fast_deepseek_landmarks_fails_over_keys_on_connect_error(tmp_path,monkeypatch):
+    seen_auth=[]
+    orig_client=httpx.Client
+
+    def fake_handler(request):
+        seen_auth.append(request.headers['authorization'])
+        if len(seen_auth)==1:
+            raise httpx.ConnectError('SSL EOF',request=request)
+        if len(seen_auth)==2:
+            return httpx.Response(429,json={'error':'rate limit'})
+        return httpx.Response(200,json={'choices':[{'message':{'content':'["西湖","雷峰塔","灵隐寺"]'}}]})
+
+    monkeypatch.setattr(httpx,'Client',lambda **kwargs:orig_client(transport=httpx.MockTransport(fake_handler),timeout=kwargs.get('timeout')))
+    service=HeroImageSearch(tmp_path)
+    config={'DEEPSEEK_BASE_URL':'https://relay.example/v1','DEEPSEEK_MODEL':'deepseek-test','DEEPSEEK_API_KEY':'k1','DEEPSEEK_API_KEYS':['k2','k3']}
+    landmarks=service._fast_deepseek_landmarks(config,'杭州','杭州')
+    assert landmarks==['西湖','雷峰塔','灵隐寺']
+    assert len(seen_auth)==3 and len(set(seen_auth))==3

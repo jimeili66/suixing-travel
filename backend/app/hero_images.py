@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 from threading import RLock
+import time
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 from pydantic import Field, ValidationError
 
-from .deepseek import GuideError, settings
+from .deepseek import GuideError, key_candidates, settings
 from .schemas import Strict, Versioned
 from .planner import effective_now
 from .store import fail
@@ -482,21 +483,37 @@ class HeroImageSearch:
 
     def _fast_deepseek_landmarks(self, config, city, destination):
         target = (destination or city or '').strip()
-        if not target:
+        keys_to_try = key_candidates(config)
+        if not target or not keys_to_try:
             return []
         try:
+            res = None
+            last_conn_err = None
             with httpx.Client(timeout=httpx.Timeout(22, connect=8), trust_env=False, follow_redirects=False) as fast_client:
-                res = fast_client.post(
-                    config['DEEPSEEK_BASE_URL'] + '/chat/completions',
-                    headers={'Authorization': 'Bearer ' + config['DEEPSEEK_API_KEY']},
-                    json={
-                        'model': config['DEEPSEEK_MODEL'],
-                        'messages': [{'role': 'user', 'content': f'请列出「{target}」（所在城市：{city}）最具代表性的4个著名风景地标中文全称，只返回JSON字符串数组，不要多余解释，例如["地标1","地标2","地标3","地标4"]'}],
-                        'thinking': {'type': 'disabled'},
-                        'max_tokens': 200,
-                        'stream': False,
-                    },
-                )
+                for key_idx, active_key in enumerate(keys_to_try):
+                    try:
+                        res = fast_client.post(
+                            config['DEEPSEEK_BASE_URL'] + '/chat/completions',
+                            headers={'Authorization': 'Bearer ' + active_key},
+                            json={
+                                'model': config['DEEPSEEK_MODEL'],
+                                'messages': [{'role': 'user', 'content': f'请列出「{target}」（所在城市：{city}）最具代表性的4个著名风景地标中文全称，只返回JSON字符串数组，不要多余解释，例如["地标1","地标2","地标3","地标4"]'}],
+                                'thinking': {'type': 'disabled'},
+                                'max_tokens': 200,
+                                'stream': False,
+                            },
+                        )
+                        last_conn_err = None
+                    except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError) as conn_err:
+                        last_conn_err = conn_err
+                        if key_idx + 1 < len(keys_to_try):
+                            time.sleep(0.25)
+                            continue
+                        raise
+                    if res.status_code == 200 or key_idx + 1 >= len(keys_to_try) or res.status_code not in (402, 429, 500, 502, 503, 504):
+                        break
+                if res is None and last_conn_err is not None:
+                    raise last_conn_err
                 if res.status_code != 200:
                     return []
                 raw = (res.json()['choices'][0]['message'].get('content') or '').strip()

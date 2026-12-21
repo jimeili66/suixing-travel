@@ -66,9 +66,15 @@ function renderDayStrip(){
   if(!dayStrip || !state.trip)return;
   const days=state.trip.days || [];
   const temporal=state.timePreview?.dashboard?.preview?.mode==='TIME_PREVIEW';
-  const readyProposalCount=owner() && !temporal && !isBatchRunningForTrip(state.trip.id)?timelineController.getReadyProposals(state.trip.id).length:0;
+  const batchRunning=isBatchRunningForTrip(state.trip.id);
+  const readyProposalCount=owner() && !temporal && !batchRunning?timelineController.getReadyProposals(state.trip.id).length:0;
   dayStrip.innerHTML=dayStripHTML(days,state.date,{tripId:state.trip.id,getDayAiStatus:getCombinedDayAiStatus,showGenerateAll:!temporal,readyProposalCount});
   dayStrip.hidden=!days.length;
+  document.querySelectorAll('[data-action="ai-generate-all"]').forEach(btn=>{btn.disabled=batchRunning;});
+  document.querySelectorAll('[data-action="ai-guide"]').forEach(btn=>{
+    const generating=btn.textContent==='正在生成攻略…';
+    btn.disabled=batchRunning || generating;
+  });
 }
 const rainRequests=new WeakMap();
 async function loadRain(dashboard){
@@ -125,7 +131,8 @@ function renderAITimelineState(update){
   body.setAttribute('aria-busy',String(busy));
   const batchBanner=batchRunning && result?.isProposal?'<p class="ai-batch-wait-banner" role="status">其余日期仍在同步规划中，全部完成后将自动保存全部天数，请稍候片刻（无需手动点击保存）。</p>':'';
   body.innerHTML=timelineStatusHTML(update)+batchBanner+(result?timelineResultHTML(result,{trip:state.trip,canSave:owner() && !batchRunning,pending:busy || batchRunning}):busy?'':clockView.stops.length?timelineCardsHTML(clockView.stops,clockView.legs,state.trip):'<p class="empty-state">这一天尚无节点。点击“AI攻略”生成一天的行程建议，或手动添加节点。</p>');
-  document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{button.disabled=busy;button.textContent=busy?'正在生成攻略…':'AI攻略';});
+  document.querySelectorAll('[data-action="ai-guide"]').forEach(button=>{button.disabled=busy || batchRunning;button.textContent=busy?'正在生成攻略…':'AI攻略';});
+  document.querySelectorAll('[data-action="ai-generate-all"]').forEach(button=>{button.disabled=batchRunning;});
   renderGuideWeather(document,weatherAnnotation(update.result || guideStore.get()));
   if(update.status==='LOADING' && (focusInFlow || document.activeElement===document.body)){
     const cancelBtn=body.querySelector('[data-action="ai-itinerary-original"]');
@@ -186,17 +193,24 @@ async function generateAllEmptyDays(){
   }finally{
     if(activeBatch===batch)activeBatch=null;
     renderDayStrip();
-    if(state.trip?.id===tripId && timelineController.getResult()?.isProposal)timelineController.restore();
+    if(state.trip?.id===tripId){
+      if(timelineController.getResult()?.isProposal)timelineController.restore();
+      else document.querySelectorAll('[data-action="ai-guide"],[data-action="ai-generate-all"]').forEach(btn=>{if(btn.textContent!=='正在生成攻略…')btn.disabled=false;});
+    }
   }
 }
 async function autoSaveCurrentProposal(){
-  if(!owner() || state.timePreview || !state.trip)return false;
+  if(!owner() || state.timePreview || !state.trip || isBatchRunningForTrip(state.trip.id))return false;
   const res=timelineController.getResult();
   if(!res?.isProposal || !res.proposalId || proposalTimeExpired(res))return false;
   return timelineController.save();
 }
 async function runAIGuideAndAutoSave({force=false,refresh=false}={}){
   if(!requireValidTime())return false;
+  if(isBatchRunningForTrip(state.trip?.id)){
+    notify('其余日期正在同步规划中，完成后将自动保存全部天数，请稍候。');
+    return false;
+  }
   const ok=await (refresh?timelineController.refresh():timelineController.run({force}));
   if(ok)await autoSaveCurrentProposal();
   return ok;
@@ -210,6 +224,7 @@ async function saveAllReadyProposals({auto=false,failedDates=[]}={}){
   if(!proposals.length)return auto?undefined:notify('当前没有待保存的多天 AI 方案。');
   let savedCount=0;
   let version=state.trip.version;
+  const saveErrors=[];
   if(!auto)notify(`正在保存全部 ${proposals.length} 天行程…`);
   for(const item of proposals){
     try{
@@ -217,14 +232,18 @@ async function saveAllReadyProposals({auto=false,failedDates=[]}={}){
       version=res?.trip?.version ?? (version+1);
       savedCount+=1;
     }catch(error){
-      showError(error);
-      break;
+      saveErrors.push({date:item.date.slice(5),error});
     }
   }
+  const allFailed=[...new Set([...failedDates,...saveErrors.map(entry=>entry.date)])];
   if(savedCount>0){
     await loadTrip(tripId,state.date);
-    const tail=failedDates.length?`（另有未完成日期：${failedDates.join('、')}）`:'';
-    notify(`全部 ${savedCount} 天行程已生成并自动保存！${tail}`);
+    const tail=allFailed.length?`（另有未完成日期：${allFailed.join('、')}）`:'';
+    notify(allFailed.length?`已保存 ${savedCount} 天行程。${tail}`:`全部 ${savedCount} 天行程已生成并自动保存！`);
+  }else if(saveErrors.length){
+    notify(`保存失败（${allFailed.join('、')}）：${errorMessage(saveErrors[0].error)}`);
+  }else if(allFailed.length){
+    notify(`请检查以下日期的规划结果：${allFailed.join('、')}`);
   }
 }
 function returnOriginalTimeline(){
@@ -1068,7 +1087,7 @@ const actions={
   'hero-image-refresh':()=>{coverGallery.showCity();return heroImage.refresh();},'hero-image-restore':()=>{coverGallery.showCity();heroImage.restore();},
   auth:()=>authDialog(),account:()=>accountDialog(),trips:()=>tripsDialog(),'trip-trash':()=>tripTrashDialog(),'create-trip':()=>createTripDialog(),dates:()=>datesDialog(),'edit-date-range':()=>requireTrip() && editDateRangeDialog(),'switch-day':(_,el)=>{if(!requireTrip())return;const targetDate=el?.dataset?.date;if(!targetDate || targetDate===state.date)return;return loadTrip(state.trip.id,targetDate);},revisions:()=>requireTrip() && revisionsDialog(),'assistant-clear':()=>{if(state.trip && state.date){assistantStore.clear(state.trip.id,state.date);renderAssistantThread();$('#simResult').textContent='对话已清空。';}},preferences:()=>preferencesDialog(),
   refresh:()=>requireTrip() && refresh(),'weather-search':()=>requireTrip() && weatherSearch.run(),'refresh-routes':()=>refreshRoutesDialog(),'add-stop':()=>stopDialog(),'edit-stop':id=>stopDialog(id),complete:id=>progressDialog('complete',id),start:id=>progressDialog('start',id),skip:id=>progressDialog('skip',id),
-  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>runAIGuideAndAutoSave(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-save-all':()=>saveAllReadyProposals(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>runAIGuideAndAutoSave({refresh:true}),'ai-itinerary-regenerate':()=>runAIGuideAndAutoSave({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>requireValidTime() && timelineController.save(),export:()=>requireTrip() && exportDialog(),
+  delay:id=>simulate('DELAY',{minutes:30,targetStopId:id}),'move-up':id=>moveStop(id,-1),'move-down':id=>moveStop(id,1),map:()=>mapDialog(),amap:()=>navigationDialog(),'ai-guide':()=>runAIGuideAndAutoSave(),'import-guide':()=>importGuideDialog(),'nearby-food':id=>nearbyFoodDialog(id),'ai-generate-all':()=>generateAllEmptyDays(),'ai-save-all':()=>saveAllReadyProposals(),'ai-weather':()=>aiWeatherDialog(),'ai-itinerary-refresh':()=>runAIGuideAndAutoSave({refresh:true}),'ai-itinerary-regenerate':()=>runAIGuideAndAutoSave({force:true}),'ai-itinerary-original':()=>returnOriginalTimeline(),'ai-itinerary-copy':()=>copyAITimeline(),'ai-itinerary-save':()=>{if(!requireValidTime())return;if(isBatchRunningForTrip(state.trip?.id))return notify('其余日期正在同步规划中，完成后将自动保存全部天数，请稍候。');return timelineController.save();},export:()=>requireTrip() && exportDialog(),
   report:()=>{setActivePage('assistant');$('#customInput')?.focus();},
   scenario:(_,el)=>{if(!requireTrip())return;document.querySelectorAll('.scene').forEach(btn=>btn.classList.toggle('active',btn===el));const scenario=el.dataset.scenario;const target= scenario==='QUEUE'?(state.dashboard.next || state.dashboard.current):state.dashboard.current;return simulate(scenario,scenario==='RAIN'?{}:{minutes:scenario==='DELAY'?30:scenario==='QUEUE'?45:25,...(target?{targetStopId:target.id}:{})});},
 };

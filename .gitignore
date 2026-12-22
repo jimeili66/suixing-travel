@@ -4,8 +4,9 @@
 .test-tmp-*/
 __pycache__/
 *.pyc
-.env
 data/
 uploads/
 *.log
 *.zip
+*.mp4
+.env

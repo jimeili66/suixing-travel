@@ -38,6 +38,24 @@ export const destinations=[
   {city:'深圳',place:'深圳湾天际线',file:'shenzhen-bay',original:'20201112_The_skyline_at_Shenzhen_Bay.jpg',author:'Windmemories',license:'4.0'},
   {city:'苏州',place:'古城石桥水巷',file:'suzhou-canal',original:'Bridge_and_waterway_of_Suzhou,Suzhou,China.JPG',author:'Katorisi',license:'3.0'},
 ];
+export const extraDestinations=[
+  {city:'上海',place:'外滩万国建筑',file:'shanghai-bund'},
+  {city:'重庆',place:'洪崖洞江景',file:'chongqing-hongyadong'},
+  {city:'西安',place:'长安古城墙',file:'xian-dayanta'},
+  {city:'南京',place:'玄武湖与城墙',file:'nanjing-xuanwuhu'},
+  {city:'成都',place:'锦里与慢生活',file:'chengdu-jinli'},
+  {city:'厦门',place:'鼓浪屿琴岛',file:'xiamen-gulangyu'},
+  {city:'青岛',place:'五四广场海湾',file:'qingdao-zhanqiao'},
+  {city:'三亚',place:'蜈支洲岛碧海',file:'sanya-bay'},
+  {city:'大理',place:'苍山洱海三塔',file:'dali-erhai'},
+  {city:'桂林',place:'漓江阳朔山水',file:'guilin-lijiang'},
+  {city:'长沙',place:'橘子洲头江岸',file:'changsha-juzizhou'},
+  {city:'武汉',place:'黄鹤楼与长江',file:'wuhan-huanghelou'},
+  {city:'哈尔滨',place:'中央大街欧韵',file:'harbin-sophia'},
+  {city:'拉萨',place:'布达拉宫雪域',file:'lhasa-potala'},
+  {city:'新疆',place:'天山天池风光',file:'xinjiang-sailimu'},
+];
+export const heroSlides=[...destinations,...extraDestinations];
 const media=record=>`/js/place-media/${record.file}.jpg`;
 const shanghaiDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
 const paceNames={RELAXED:'舒缓',NORMAL:'正常',COMPACT:'紧凑'};
@@ -90,11 +108,21 @@ function tripTiles(trips,activeId){
 export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=Date.now(),localRoutes=null}={}){
   const today=shanghaiDate.format(now), start=shiftDate(today,1), end=shiftDate(today,3);
   const tools=[['spark','AI 攻略','ai-guide'],['document','导入攻略','import'],['map','行程地图','map'],['cloud','实时天气','weather'],['food','附近美食','food'],['check','打包清单','packing'],['download','导出行程','export'],['heart','我的收藏','saved']];
+  const firstSlide=heroSlides[Math.floor(Math.random()*heroSlides.length)] || destinations[0];
   return `
     <div class="sx-main">
-    <section class="home-hero" aria-labelledby="homeTitle">
-      <img class="home-hero-bg" src="${media(destinations[0])}" alt="" fetchpriority="high" />
-      <div class="home-hero-title"><h1 id="homeTitle">开启你的专属旅行计划</h1><p>${localRoutes?'本地版 · 试试杭州三日游，或自选景点安排路线':'从一处心动的风景出发'}</p></div>
+    <section class="home-hero" aria-labelledby="homeTitle" data-hero-city-current="${esc(firstSlide.city)}">
+      <img class="home-hero-bg is-active" data-hero-layer="a" src="${media(firstSlide)}" alt="" fetchpriority="high" />
+      <img class="home-hero-bg is-standby" data-hero-layer="b" src="${media(firstSlide)}" alt="" aria-hidden="true" />
+      <div class="home-hero-title">
+        <div class="home-hero-badge" data-hero-badge>
+          <button type="button" class="home-hero-city-btn" data-home-city="${esc(firstSlide.city)}" title="点击将此城市填入目的地">
+            ${dashboardIcon('pin')}<b data-hero-city>${esc(firstSlide.city)}</b><span data-hero-place>${esc(firstSlide.place)}</span>
+          </button>
+          <button type="button" class="home-hero-next-btn" data-hero-next aria-label="换一张城市风景" title="换一张风景">${dashboardIcon('refresh')}</button>
+        </div>
+        <h1 id="homeTitle">开启你的专属旅行计划</h1><p>${localRoutes?'本地版 · 试试杭州三日游，或自选景点安排路线':'从一处心动的风景出发'}</p>
+      </div>
       <div class="home-planner-box">
         <div class="home-plan-tabs" aria-label="规划方式">
           <button type="button" class="home-plan-tab is-active" data-home-mode="VISITOR" aria-pressed="true">${dashboardIcon('spark')}${localRoutes?'本地路线':'AI 智能规划'}</button>
@@ -154,12 +182,11 @@ export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=D
     <details class="home-photo-credits"><summary>照片来源</summary><ul>${destinations.map(item=>`<li><a href="https://commons.wikimedia.org/wiki/File:${encodeURIComponent(item.original)}" target="_blank" rel="noopener noreferrer">${item.place} · ${item.author}</a> · <a href="https://creativecommons.org/licenses/by-sa/${item.license}/" target="_blank" rel="noopener noreferrer">CC BY-SA ${item.license}</a></li>`).join('')}${records.filter(x=>!destinations.some(d=>d.file===x.file)).map(x=>`<li><a href="https://commons.wikimedia.org/wiki/File:${encodeURIComponent(x.original)}" target="_blank" rel="noopener noreferrer">${x.label} · ${x.author}</a> · <a href="${x.licenseUrl}">${x.license}</a></li>`).join('')}</ul></details>`;
 }
 
-export function destinationButtons(batch){
-  const list=batch?['龙井村','沙面岛','前门大街','陈家祠','雷峰塔'].map(place=>{
-    const record=records.find(x=>x.area===place||x.names?.includes(place));
-    return {...record,place};
-  }):destinations;
-  return list.map(item=>`<button type="button" class="home-dest-btn" data-home-city="${item.city}"><img src="${media(item)}" alt="" loading="lazy"><b>${batch?item.place:item.city}</b><small>${batch?item.city:item.place}</small></button>`).join('');
+export function destinationButtons(batch=0){
+  const totalBatches=Math.max(1,Math.ceil(heroSlides.length/5));
+  const idx=((Number(batch)||0)%totalBatches+totalBatches)%totalBatches;
+  const list=heroSlides.slice(idx*5,idx*5+5);
+  return list.map(item=>`<button type="button" class="home-dest-btn" data-home-city="${item.city}"><img src="${media(item)}" alt="" loading="lazy"><b>${item.city}</b><small>${item.place}</small></button>`).join('');
 }
 
 export const ideas=[

@@ -1,14 +1,14 @@
-import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=recovery1';
+import {escapeHTML as e,button,timelineCardsHTML,planningWarnings,planningWarningMessage} from './render.js?v=multi-day-ui-1';
 import {guideToText,stripExpiredWeather} from './ai-guide.js?v=recovery1';
 
-export const MAX_AI_WAIT_SECONDS=60;
+export const MAX_AI_WAIT_SECONDS=90;
 
 export function waitingStage(elapsedSeconds=0,maxWaitSeconds=MAX_AI_WAIT_SECONDS){
   const limit=Math.max(1,Math.round(maxWaitSeconds || MAX_AI_WAIT_SECONDS));
   const elapsed=Math.max(0,Math.floor(elapsedSeconds || 0));
   const percent=Math.min(95,Math.max(8,Math.round((elapsed/limit)*95)));
   let stageIndex=1,stageLabel='步骤 1/3 · 正在核实天气与当天可用窗口…',hint='原有行程保持不变，等待期间随时可取消返回。';
-  if(elapsed>=40){
+  if(elapsed>=Math.max(40,Math.round(limit*0.66))){
     stageIndex=3;stageLabel='步骤 3/3 · 仍在等待模型收尾校验，即将达到总时限…';
     hint=`将在 ${limit} 秒总时限内自动结束，也可现在取消返回原行程。`;
   }else if(elapsed>=20){
@@ -168,12 +168,26 @@ export function createAITimeline({getContext,request,onChange,onWeather,onSaved,
     if(clearCache)slots.clear();
   }
 
+  function getReadyProposals(tripId){
+    if(!tripId)return [];
+    const ctx=getContext();
+    const out=[];
+    for(const slot of slots.values()){
+      if(slot.tripId!==tripId || !slot.result?.isProposal || !slot.result.proposalId)continue;
+      if(ctx && (slot.accountId!==ctx.accountId || slot.version!==ctx.version))continue;
+      if(slot.result.tripId!==tripId || (ctx && slot.result.baseVersion!==ctx.version))continue;
+      if(proposalTimeExpired(slot.result))continue;
+      out.push({date:slot.date,proposalId:slot.result.proposalId});
+    }
+    return out.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  }
   return {
     isPending(tripId=null,date=null){
       if(tripId && date)return Boolean(slots.get(`${tripId}:${date}`)?.active);
       return Boolean(currentSlot()?.active);
     },
     getDayAiStatus,
+    getReadyProposals,
     getResult(){
       const ctx=getContext();
       if(!ctx)return null;

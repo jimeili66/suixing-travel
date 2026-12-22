@@ -1,4 +1,4 @@
-import {api} from './api.js?v=5';
+import {api} from './api.js?v=6';
 import {escapeHTML as esc} from './render.js?v=conditions-3';
 
 const titles={expenses:'旅行预算',stays:'住宿管理',bookings:'预约提醒'};

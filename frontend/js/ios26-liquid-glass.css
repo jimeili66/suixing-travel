@@ -1139,9 +1139,72 @@ body::after {
 .scene-credit a { color: inherit; text-decoration: underline; }
 .place-photo-detail .scene-credit {
   position: absolute;
-  top: 64px;
-  right: 18px;
-  max-width: calc(100% - 36px);
+  top: 16px;
+  right: 16px;
+  max-width: calc(100% - 32px);
+}
+dialog.place-detail-dialog .place-photo-detail {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(22px, 3.6vw, 40px) clamp(16px, 3vw, 32px) 18px;
+  background: #0f2034;
+}
+dialog.place-detail-dialog .place-photo-detail::before {
+  content: "";
+  position: absolute;
+  inset: -24px;
+  z-index: -2;
+  background-image: var(--detail-backdrop, url('/js/place-media/westlake-mist-bg.jpg'));
+  background-size: cover;
+  background-position: center;
+  filter: blur(28px) saturate(1.18) brightness(0.62);
+  transform: scale(1.08);
+  pointer-events: none;
+}
+dialog.place-detail-dialog .place-photo-detail::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(10, 22, 38, 0.32) 0%, rgba(10, 22, 38, 0.62) 100%);
+  pointer-events: none;
+}
+dialog.place-detail-dialog .place-photo-detail .place-photo-frame {
+  width: min(1040px, 100%);
+  aspect-ratio: 16 / 9;
+  min-height: clamp(280px, 48dvh, 520px);
+  max-height: 60dvh;
+  margin: 0 auto;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 26px 60px -18px rgba(4, 14, 28, 0.68);
+  background: #1a2f46;
+}
+dialog.place-detail-dialog .place-photo-detail .place-photo-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 45%;
+}
+dialog.place-detail-dialog .place-detail-caption {
+  width: 100%;
+  padding: 40px clamp(20px, 3.5vw, 40px) clamp(20px, 3vw, 32px);
+}
+dialog.place-detail-dialog .place-detail-caption h2 {
+  font-size: clamp(26px, 4.2vw, 48px);
+}
+dialog.place-detail-dialog .place-photo-detail figcaption:not([hidden]) {
+  width: min(920px, 100%);
+  margin: 10px auto 0;
+  padding: 4px 6px 0;
+  border-bottom: 0;
+  color: rgba(236, 244, 255, 0.86);
+  font-size: 12px;
+}
+dialog.place-detail-dialog .place-photo-detail figcaption a {
+  color: rgba(236, 244, 255, 0.92);
 }
 .place-photo-empty[data-scene] [data-photo-label] {
   position: absolute;
@@ -2356,6 +2419,57 @@ details.ai-timeline-compact {
 .day-pill.is-active.is-generating::after {
   background: #ffffff;
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.34);
+}
+
+.day-pill-state {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(22, 119, 255, 0.12);
+  color: #1677ff;
+  line-height: 1.4;
+}
+
+.day-pill.is-active .day-pill-state {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.day-pill.has-proposal .day-pill-state {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.day-pill.is-active.has-proposal .day-pill-state {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.day-pill.is-queued .day-pill-state {
+  background: rgba(100, 116, 139, 0.14);
+  color: #475569;
+}
+
+.btn-save-all-days {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%) !important;
+  color: #ffffff !important;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 14px -5px rgba(22, 163, 74, 0.45);
+}
+
+.btn-save-all-days:hover {
+  filter: brightness(1.04);
 }
 
 .btn-generate-all {

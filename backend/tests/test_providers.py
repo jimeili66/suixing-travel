@@ -67,3 +67,28 @@ def test_transit_missing_walking_is_unknown_and_negative_fields_rejected(monkeyp
     assert result['estimatedCostCents'] is None
     assert run({'walking_distance': '-1', 'cost': '2'})['sourceType'] == 'UNKNOWN'
     assert run({'walking_distance': '100', 'cost': '-2'})['sourceType'] == 'UNKNOWN'
+
+
+def test_assisted_parse_fails_over_on_connect_error_and_retryable_status(monkeypatch):
+    monkeypatch.delenv('LLM_API_KEY', raising=False)
+    monkeypatch.delenv('LLM_ENDPOINT', raising=False)
+    monkeypatch.delenv('LLM_MODEL', raising=False)
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'key-a')
+    monkeypatch.setenv('DEEPSEEK_API_KEYS', 'key-b,key-c')
+    monkeypatch.setenv('DEEPSEEK_BASE_URL', 'https://relay.example/v1')
+    monkeypatch.setenv('DEEPSEEK_MODEL', 'deepseek-test')
+    seen_auth = []
+    content = json.dumps({'scenario': 'REST', 'minutes': 20, 'targetStopId': 'silk'})
+
+    def respond(request):
+        seen_auth.append(request.headers['authorization'])
+        if len(seen_auth) == 1:
+            raise httpx.ConnectError('SSL EOF', request=request)
+        if len(seen_auth) == 2:
+            return httpx.Response(503, json={'error': 'busy'})
+        return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
+
+    result = providers.assisted_parse('我想坐一会儿休息一下', demo_trip(), '2026-11-13', transport=httpx.MockTransport(respond))
+    assert result['status'] == 'READY' and result['mode'] == 'LLM' and result['parameters']['minutes'] == 20
+    assert len(seen_auth) == 3
+    assert len(set(seen_auth)) == 3

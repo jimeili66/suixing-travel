@@ -1,4 +1,4 @@
-import {api} from './api.js?v=5';
+import {api} from './api.js?v=6';
 import {escapeHTML as e} from './render.js?v=conditions-3';
 import {attachPoiAutocomplete} from './poi-search.js?v=1';
 

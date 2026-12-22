@@ -1,14 +1,21 @@
 # 随行智旅（Suixing Travel）
 
-## Windows 免安装版
+## 评委从这里开始
 
-**[下载 Windows 10 / 11 x64 免安装包](https://github.com/jimeili66/suixing-travel/releases/download/windows-local-v1/suixing-travel-windows-x64.zip)**
+**[下载 Windows 比赛评审版 1.1（约 31 MB）](https://github.com/jimeili66/suixing-travel/releases/download/windows-contest-v1.1/suixing-travel-judges-windows-x64.zip)** · [查看分步说明和常见问题](https://github.com/jimeili66/suixing-travel/releases/tag/windows-contest-v1.1)
 
-完整解压后双击 `启动随行智旅.cmd`，保留启动窗口，浏览器会打开 [随行智旅首页](http://127.0.0.1:18081/index.html#home)。压缩包已附带 Python 和依赖。GitHub 的 “Code → Download ZIP” 仅下载源码。
+1. 在 Windows 10 / 11 64 位电脑上，将 ZIP **全部解压**，打开 `SuixingTravel` 文件夹，双击 `启动随行智旅.cmd`。无需安装 Python。
+2. 看到「评审码 >」后粘贴参赛者单独提供的评审码，按回车。输入时不显示字符。看到「已启用评审配置」后，保留窗口，等待浏览器打开。也可手动打开 [本机首页](http://127.0.0.1:18081/index.html#home)。
+3. **体验 AI** 时，点击「登录 / 注册」→「注册账户」→「注册并登录」。回到首页选择「AI 智能规划」，输入杭州和未来连续两天，点「开始规划」，在「今日行程」查看两天的安排。AI 和地图需要联网。
+4. **没有评审码** 时，在启动窗口直接按回车，进入「登录 / 注册」→「进入演示（行程所有者）」，即可查看杭州五日游示例。
 
-注册本机账号或选择演示体验。本仓库已内置比赛评审可用的 `.env`（包含 DeepSeek 与高德地图 API 配置），下载源码或克隆仓库后直接运行 `start.cmd` 即可完整体验 AI 规划、互动地图、实时天气、附近美食等全部功能。详见 [Windows 使用说明](Windows使用说明.txt)。
+用完后在启动窗口按 `Ctrl+C` 退出。每次重新启动比赛版都需要再次输入评审码。GitHub 的 `Code → Download ZIP` 仅提供源码。
 
-基于 **FastAPI + SQLite + 原生 HTML/CSS/JS** 的个人旅行行程规划应用，开箱即用，无需前端构建步骤。
+## 普通 Windows 本地版
+
+[下载普通免安装包](https://github.com/jimeili66/suixing-travel/releases/download/windows-local-v1/suixing-travel-windows-x64.zip) · [查看本地版说明](Windows使用说明.txt)
+
+普通版可体验内置路线和行程管理。需要自己配置联网服务，没有评审码输入框。
 
 ## 核心功能
 
@@ -44,7 +51,7 @@ $env:ALLOWED_ORIGINS = 'http://127.0.0.1:18081'
 
 ## 外部服务配置
 
-仓库根目录已附带比赛评审专用的 `.env` 配置文件，下载项目后无需手动配置即可直接体验全部联网与 AI 功能。如需替换为个人密钥，可直接编辑 `.env`（格式参考 `.env.example`），修改后重启服务生效：
+以下配置供从源码运行的开发者参考。可参照 `.env.example` 设置本地环境，修改后重启服务。请勿将个人密钥提交到公开仓库。
 
 | 变量名 | 用途 |
 | --- | --- |

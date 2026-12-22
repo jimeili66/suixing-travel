@@ -2,6 +2,32 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {buildHomeTrip, matchHomeTrips, homeDashboardHTML} from './home-dashboard.js';
+import {mountExplore} from './home-explore.js';
+
+test('food has one entry and only featured routes expose theme filters',()=>{
+  const html=homeDashboardHTML();
+  assert.doesNotMatch(html,/美食之旅/);
+  assert.match(html,/data-sx="food"[^>]*>.*当地美食/);
+  assert.deepEqual([...html.matchAll(/data-theme-id="(\d+)"/g)].map(m=>m[1]),['0','1','2','4']);
+  const themes={},list={classList:{add(){},remove(){}},closest:()=>({scrollIntoView(){}})};
+  const parts={'#homeQuickPlanForm':{elements:{city:{value:''},startDate:{value:''}}},
+    '.sx-themes':themes,'.sx-list':list,'.sx-ask':{},'.sx-weather':{},'.sx-tasks':{}};
+  const root={querySelector:s=>parts[s],querySelectorAll:()=>[]};
+  const open=mountExplore(root,{state:{}});
+  const clickDrive=()=>root.onclick({target:{closest:()=>({dataset:{themeId:'4'}})}});
+  clickDrive();
+  assert.match(list.innerHTML,/龙井茶山徒步/);
+  assert.doesNotMatch(list.innerHTML,/西湖环湖慢游/);
+  clickDrive();
+  assert.match(list.innerHTML,/西湖环湖慢游/);
+  open('food');
+  assert.equal(themes.hidden,true);
+  assert.match(list.innerHTML,/西关早茶与甜品/);
+  assert.doesNotMatch(list.innerHTML,/龙井茶山徒步/);
+  open('routes');
+  assert.equal(themes.hidden,false);
+  assert.doesNotMatch(list.innerHTML,/西关早茶与甜品/);
+});
 
 test('keyless home explains local routes and manual entry',()=>{
   const local=homeDashboardHTML({localRoutes:{杭州:3}});

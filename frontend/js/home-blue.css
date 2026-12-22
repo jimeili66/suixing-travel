@@ -24,8 +24,8 @@
 .sx-themes svg{color:#039877}
 .sx-themes button:nth-child(2) svg{color:#087dff}
 .sx-themes button:nth-child(3) svg{color:#e58a08}
-.sx-themes button:nth-child(4) svg{color:#ee4e79}
-.sx-themes button:nth-child(5) svg{color:#8864ec}
+.sx-themes[hidden]{display:none}
+.sx-themes button[data-theme-id="4"] svg{color:#8864ec}
 #pageHomePanel .sx-themes button:is(:hover,[aria-pressed=true]){background:#e3f0ff;color:#0063cb;border-color:#b4d6ff}
 .sx-weather{color:white;background:radial-gradient(ellipse at 92% 14%,#ffffff47,transparent 42%),linear-gradient(125deg,#0562e5,#248eef 64%,#62b2f7);padding:14px 18px}
 .sx-weather>div{justify-content:space-between}

@@ -1,21 +1,28 @@
 # 随行智旅（Suixing Travel）
 
-## 评委从这里开始
+随行智旅是一款在本机运行的旅行规划工具。你可以安排每天的景点、交通和住宿，记录预算与预约，也可以用 AI 生成路线，随时调整行程。
 
-**[下载 Windows 比赛评审版 1.1（约 31 MB）](https://github.com/jimeili66/suixing-travel/releases/download/windows-contest-v1.1/suixing-travel-judges-windows-x64.zip)** · [查看分步说明和常见问题](https://github.com/jimeili66/suixing-travel/releases/tag/windows-contest-v1.1)
+## 下载与启动
 
-1. 在 Windows 10 / 11 64 位电脑上，将 ZIP **全部解压**，打开 `SuixingTravel` 文件夹，双击 `启动随行智旅.cmd`。无需安装 Python。
-2. 看到「评审码 >」后粘贴参赛者单独提供的评审码，按回车。输入时不显示字符。看到「已启用评审配置」后，保留窗口，等待浏览器打开。也可手动打开 [本机首页](http://127.0.0.1:18081/index.html#home)。
-3. **体验 AI** 时，点击「登录 / 注册」→「注册账户」→「注册并登录」。回到首页选择「AI 智能规划」，输入杭州和未来连续两天，点「开始规划」，在「今日行程」查看两天的安排。AI 和地图需要联网。
-4. **没有评审码** 时，在启动窗口直接按回车，进入「登录 / 注册」→「进入演示（行程所有者）」，即可查看杭州五日游示例。
+**[下载随行智旅 Windows 版 1.2（约 31 MB）](https://github.com/jimeili66/suixing-travel/releases/download/windows-v1.2/suixing-travel-windows-x64.zip)**
 
-用完后在启动窗口按 `Ctrl+C` 退出。每次重新启动比赛版都需要再次输入评审码。GitHub 的 `Code → Download ZIP` 仅提供源码。
+适用于 Windows 10 / 11 64 位，已包含 Python 和运行依赖。GitHub 的 `Code → Download ZIP` 和 `Source code` 提供的是项目源码。
 
-## 普通 Windows 本地版
+1. 右键 ZIP 选择「全部解压」，打开 `SuixingTravel` 文件夹，双击 `启动随行智旅.cmd`。
+2. 看到「访问码 >」后，按需选择启动方式。有访问码就粘贴并按回车，输入时不会显示字符。看到「已启用联网配置」即可使用配置的 AI 和地图服务。**没有访问码，直接按回车**即可使用本地模式。
+3. 保持启动窗口开启，等待浏览器自动打开。也可以在这台电脑上打开 [随行智旅首页](http://127.0.0.1:18081/index.html#home)。
 
-[下载普通免安装包](https://github.com/jimeili66/suixing-travel/releases/download/windows-local-v1/suixing-travel-windows-x64.zip) · [查看本地版说明](Windows使用说明.txt)
+## 开始规划
 
-普通版可体验内置路线和行程管理。需要自己配置联网服务，没有评审码输入框。
+- **创建自己的行程**　点击「登录 / 注册」→「注册账户」，填写用户名、显示姓名和密码，再点「注册并登录」。已有账户可直接登录。
+- **用 AI 规划**　在首页选择「AI 智能规划」，例如输入杭州，选择未来连续两天，点击「开始规划」。生成后，在「今日行程」切换日期查看安排，在「地图与天气」查看站点。联网功能取决于网络和服务额度。
+- **先看示例**　点击「登录 / 注册」→「进入演示（行程所有者）」，无需注册即可查看杭州五日游，也能从「导出 / 路书」下载日历。
+
+## 下次继续使用
+
+在启动窗口按 `Ctrl+C` 退出。下次从同一文件夹启动，使用相同的浏览器和地址即可继续。访问码不会自动保存，启用联网配置时需要重新输入。请勿公开分享访问码。
+
+若启动后仍是旧界面，请先退出正在运行的旧版。升级前备份旧目录里的 `data` 和 `uploads` 文件夹，再将它们复制到全新解压的目录中，保留原件。
 
 ## 核心功能
 

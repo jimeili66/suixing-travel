@@ -160,7 +160,7 @@ export function homeDashboardHTML({city='',trips=[],activeId,pace='NORMAL',now=D
     </section>
     <section class="home-card sx-routes">
       <div class="sx-tabs"><button data-sx="routes">${dashboardIcon('map')}精选路线</button><button data-sx="food">${dashboardIcon('food')}当地美食</button><button data-sx="steps">旅行足迹</button></div>
-      <div class="sx-themes" role="group" aria-label="路线与美食主题">${['自然山水','海滨度假','历史人文','美食之旅','周边自驾'].map((x,i)=>`<button data-theme-id="${i}">${dashboardIcon(['hill','sun','home','food','map'][i])}${x}</button>`).join('')}</div>
+      <div class="sx-themes" role="group" aria-label="精选路线主题">${[[0,'hill','自然山水'],[1,'sun','海滨度假'],[2,'home','历史人文'],[4,'map','周边自驾']].map(([id,icon,label])=>`<button data-theme-id="${id}">${dashboardIcon(icon)}${label}</button>`).join('')}</div>
       <div class="sx-list"></div>
     </section></div>
     <div class="sx-rail">

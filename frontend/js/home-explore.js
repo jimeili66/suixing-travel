@@ -1,5 +1,5 @@
 import {addPackingItem} from './packing-items.js';
-import {ideas,routeDays,dashboardIcon as icon,forecastHTML,destinationButtons,buildHomeTrip,heroSlides} from './home-dashboard.js?v=hero-carousel-1';
+import {ideas,routeDays,dashboardIcon as icon,forecastHTML,destinationButtons,buildHomeTrip,heroSlides} from './home-dashboard.js?v=route-themes-2';
 import {escapeHTML as esc} from './render.js?v=travel-dashboard-1';
 import {api,applyImportedGuide} from './api.js?v=6';
 
@@ -42,6 +42,7 @@ export function mountExplore(root,{state,dialog,closeDialog,pending,authDialog,n
   }
   function show(modeName,filter=null,scroll=true){
     mode=modeName;theme=filter;
+    root.querySelector('.sx-themes').hidden=mode!=='routes';
     root.querySelectorAll('.sx-tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.sx===mode));
     root.querySelectorAll('[data-theme-id]').forEach(b=>b.setAttribute('aria-pressed',String(theme)===b.dataset.themeId));
     const sorted=ideas.filter(r=>mode==='saved'?favorites.has(r.title):theme!==null?r.themes.includes(theme):r.themes.includes(3)===(mode==='food'))
@@ -201,7 +202,7 @@ export function mountExplore(root,{state,dialog,closeDialog,pending,authDialog,n
     const d=event.target.closest('button')?.dataset;if(!d)return;
     if(d.sx)explore(d.sx);
     if(d.homeCity)fillHomeCity(d.homeCity);
-    if(d.themeId)show(d.themeId==='3'?'food':'routes',Number(d.themeId));
+    if(d.themeId)show('routes',Number(d.themeId)===theme?null:Number(d.themeId));
     if(d.use)use(ideas[d.use]);
     if(d.like){
       if(!account)return authDialog();
